@@ -1,14 +1,15 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
-<p align="center"><b>Version 0.9.1-beta.1</b></p>
+<p align="center"><b>Version 0.10.0-beta.1</b></p>
 
 > **Beta:** This version has not been thoroughly tested yet. Please report bugs under Issues.
 
 ## Features
 
 - **Status tab (Durum):** color-changing RAM ring, live graph, standby and free memory readings
-- **Cleaning tab (Temizlik):** program memory, standby cache, system cache and advanced cleaning
+- **Game detection:** full screen detection, your own game list and a blacklist
+- **Cleaning tab:** program memory, standby cache, system cache and advanced cleaning
 - **Automatic cleaning:** by usage percentage or time interval
 - **RAM profiles (Profil tab):** one-click safe settings for 4, 8, 12, 16, 24 and 32 GB, with the matching one marked
 - **Close confirmation:** the X button asks before exiting; minimize sends the app to the tray
@@ -40,7 +41,7 @@ Requirements: 64-bit Windows 10 or 11 and an administrator account. No service o
 - On Windows 11, for the timer resolution to affect other programs, you may need to set `GlobalTimerResolutionRequests` (DWORD) = `1` under `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel` and restart.
 - The exe is unsigned, so SmartScreen or your antivirus may show a warning.
 - There is no start-with-Windows option yet.
-- The interface is currently in Turkish only.
+- The interface is available in Turkish and English.
 
 ## Building from source
 
