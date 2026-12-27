@@ -2,8 +2,8 @@
 100 ICON "app.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,9,0,1
-PRODUCTVERSION 0,9,0,1
+FILEVERSION 0,9,1,1
+PRODUCTVERSION 0,9,1,1
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0x2
 BEGIN
@@ -13,8 +13,8 @@ BEGIN
     BEGIN
       VALUE "ProductName", "Memory Killer"
       VALUE "FileDescription", "Memory Killer"
-      VALUE "FileVersion", "0.9.0-beta.1"
-      VALUE "ProductVersion", "0.9.0-beta.1"
+      VALUE "FileVersion", "0.9.1-beta.1"
+      VALUE "ProductVersion", "0.9.1-beta.1"
       VALUE "OriginalFilename", "MemoryKiller.exe"
     END
   END

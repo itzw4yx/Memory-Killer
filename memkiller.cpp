@@ -222,8 +222,6 @@ static const Item pageClean[] = {
      L"Gerekli değil, kapalı kalabilir.", L"RAM boşken de temizlik yapar, faydası azdır."},
     {L"Ctrl+F1 kısayolu", HOTKEY_ON, -1, 0, 0, 0, L"", L"Ctrl+F1 ile elle temizlik yapar.", 1,
      L"Oyun bu tuşları kullanıyorsa çakışır.", L"Beklemedeyken etkisi yoktur."},
-    {L"Tepsiye küçült", TRAY_CLOSE, -1, 0, 0, 0, L"", L"Pencereyi kapatınca program saatin yanında çalışmaya devam eder.", 2,
-     L"Uygun.", L"Performansa belirgin etkisi yoktur."},
     {L"Oyun modu", GAME, -1, 0, 0, 0, L"", L"Tam ekran oyunu algılar ve yalnızca düşük öncelikli standby'ı temizler.", 2,
      L"Oyun oynarken açık tut.", L"Takılma riskini azaltır, tamamen yok etmez. ISLC ayrı çalışır."}};
 static const Item pageIslc[] = {
@@ -238,7 +236,7 @@ static const Item pageIslc[] = {
     {L"Zamanlayıcı hızı", -1, TIMER_US, 100, 500, 15600, L"µs", L"Zamanlayıcı aralığı. 500 µs, 0.5 ms demektir.", 1,
      L"500 veya 1000 µs denenebilir.", L"Küçük değer işlemciyi daha sık uyandırır."}};
 static const Item* Page() { return tab == 1 ? pageClean : pageIslc; }
-static int Rows() { return tab == 1 ? 9 : 5; }
+static int Rows() { return tab == 1 ? 8 : 5; }
 static void Link() {
     cfg[STANDBY_LOW] = cfg[STANDBY];
     cfg[FILECACHE] = cfg[REGCACHE] = cfg[SYSCACHE];
@@ -267,12 +265,40 @@ static void Info(HDC dc) {
     Text(dc, L"Kapatmak için tıkla", 16, 400, 328, 24, fSmall, DIM, DT_CENTER);
 }
 
+// RAM profiles: safe values for gaming. Program memory, system cache and ISLC stay off.
+static const int ramSizes[6] = {4, 8, 12, 16, 24, 32};
+static const int autoPct[6] = {85, 85, 85, 80, 80, 80};
+static const int freeMB[6] = {512, 1024, 1536, 2048, 3072, 4096};
+static int RamGB() {
+    ULONGLONG kb = 0;
+    if (!GetPhysicallyInstalledSystemMemory(&kb)) {
+        MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m); kb = m.ullTotalPhys / 1024;
+    }
+    return (int)((kb + 524288) / 1048576);
+}
+static int Recommended() {
+    int gb = RamGB(), best = 0;
+    for (int i = 1; i < 6; i++) if (abs(ramSizes[i] - gb) < abs(ramSizes[best] - gb)) best = i;
+    return best;
+}
+static void ApplyProfile(int p) {
+    cfg[WSET] = cfg[SYSCACHE] = cfg[MODLIST] = cfg[AUTO_TIME_ON] = cfg[ISLC_ON] = cfg[TIMER_ON] = 0;
+    cfg[STANDBY] = cfg[AUTO_PCT_ON] = cfg[GAME] = 1;
+    cfg[PCT] = autoPct[p]; cfg[ISLC_STANDBY] = 1024; cfg[ISLC_FREE] = freeMB[p];
+    Link();
+}
+static bool Matches(int p) {
+    return !cfg[WSET] && !cfg[SYSCACHE] && !cfg[MODLIST] && !cfg[AUTO_TIME_ON] && !cfg[ISLC_ON] && !cfg[TIMER_ON]
+        && cfg[STANDBY] && cfg[AUTO_PCT_ON] && cfg[GAME] && cfg[PCT] == autoPct[p]
+        && cfg[ISLC_STANDBY] == 1024 && cfg[ISLC_FREE] == freeMB[p];
+}
+
 static void Paint(HDC dc) {
     Box(dc, -10, -10, 380, 640, BG);
-    const wchar_t* tabs[] = {L"Durum", L"Temizlik", L"ISLC"};
-    for (int i = 0; i < 3; i++) {
-        Text(dc, tabs[i], 12 + i * 112, 8, 112, 30, fText, i == tab ? TXT : DIM, DT_CENTER);
-        if (i == tab) Box(dc, 44 + i * 112, 38, 48, 3, ACC);
+    const wchar_t* tabs[] = {L"Durum", L"Temizlik", L"ISLC", L"Profil"};
+    for (int i = 0; i < 4; i++) {
+        Text(dc, tabs[i], 12 + i * 84, 8, 84, 30, fText, i == tab ? TXT : DIM, DT_CENTER);
+        if (i == tab) Box(dc, 34 + i * 84, 38, 40, 3, ACC);
     }
     if (tab == 0) {
         MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m);
@@ -312,6 +338,21 @@ static void Paint(HDC dc) {
         Text(dc, status, 24, 416, 312, 24, fSmall, DIM, DT_CENTER);
         return;
     }
+    if (tab == 3) {
+        int rec = Recommended();
+        Text(dc, L"Bu bilgisayar: " + std::to_wstring(RamGB()) + L" GB RAM", 24, 56, 312, 24, fText, TXT, DT_CENTER);
+        for (int i = 0; i < 6; i++) {
+            int x = 24 + (i % 2) * 162, y = 94 + (i / 2) * 58;
+            bool on = Matches(i);
+            Box(dc, x, y, 150, 48, on ? ACC : CARD);
+            Text(dc, std::to_wstring(ramSizes[i]) + L" GB", x, y + (i == rec ? 4 : 12), 150, 24, fText, on ? BG : TXT, DT_CENTER);
+            if (i == rec) Text(dc, L"önerilen", x, y + 27, 150, 16, fSmall, on ? BG : ACC, DT_CENTER);
+        }
+        int y = Para(dc, L"Profil, oyun için güvenli ayarları uygular: program belleğine dokunulmaz, "
+            L"yalnızca standby temizlenir, oyun modu açılır.", 276, TXT);
+        Para(dc, L"ISLC ve zamanlayıcı kapalı kalır. ISLC sınırları RAM'ine göre hazır gelir.", y + 6, DIM);
+        return;
+    }
     if (info >= 0) { Info(dc); return; }
     for (int i = 0; i < Rows(); i++) {
         const Item& it = Page()[i]; int y = 52 + i * 36;
@@ -345,10 +386,15 @@ static void ApplyHotkey() {
     if (cfg[HOTKEY_ON] && !RegisterHotKey(wnd, 1, MOD_CONTROL | 0x4000 /* no repeat */, VK_F1)) status = L"Ctrl+F1 başka programda kullanılıyor";
 }
 static void Click(int x, int y) {
-    if (y < 44) { tab = std::max(0, std::min(2, (x - 12) / 112)); info = -1; }
+    if (y < 44) { tab = std::max(0, std::min(3, (x - 12) / 84)); info = -1; }
     else if (info >= 0) info = -1;
     else if (tab == 0) { if (x >= 24 && x < 336 && y >= 362 && y < 406) Clean(); }
-    else {
+    else if (tab == 3) {
+        for (int i = 0; i < 6; i++) {
+            int bx = 24 + (i % 2) * 162, by = 94 + (i / 2) * 58;
+            if (x >= bx && x < bx + 150 && y >= by && y < by + 48) { ApplyProfile(i); SaveCfg(); ApplyHotkey(); ApplyTimer(); }
+        }
+    } else {
         int i = (y - 52) / 36;
         if (y < 52 || i >= Rows()) return;
         const Item& it = Page()[i];
@@ -388,6 +434,15 @@ static void Tick() {
         }
     }
 }
+static void ConfirmExit(HWND h) {
+    static bool asking = false;
+    if (asking) return;
+    asking = true;
+    if (MessageBoxW(h, L"Are you sure you want to close the application?", L"Memory Killer",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) == IDYES)
+        DestroyWindow(h);
+    asking = false;
+}
 static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == taskbarMsg && taskbarMsg) { UpdateTray(NIM_ADD); return 0; }
     switch (msg) {
@@ -422,11 +477,11 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             DestroyMenu(menu); PostMessageW(h, WM_NULL, 0, 0);
             if (cmd == 1) Show();
             if (cmd == 2) Clean();
-            if (cmd == 3) DestroyWindow(h);
+            if (cmd == 3) ConfirmExit(h);
         }
         return 0;
     case WM_SIZE: if (w == SIZE_MINIMIZED) ShowWindow(h, SW_HIDE); return 0;
-    case WM_CLOSE: if (cfg[TRAY_CLOSE]) ShowWindow(h, SW_HIDE); else DestroyWindow(h); return 0;
+    case WM_CLOSE: ConfirmExit(h); return 0;
     case WM_DESTROY:
         cfg[TIMER_ON] = 0; ApplyTimer();
         Shell_NotifyIconW(NIM_DELETE, &nid); PostQuitMessage(0); return 0;
@@ -453,8 +508,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     iniPath = exe; iniPath = iniPath.substr(0, iniPath.find_last_of(L'\\')) + L"\\settings.ini";
     LoadCfg();
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) ApplyProfile(Recommended());
     for (const Item* page : {pageClean, pageIslc})
-        for (int i = 0; i < (page == pageClean ? 9 : 5); i++)
+        for (int i = 0; i < (page == pageClean ? 8 : 5); i++)
             if (page[i].value >= 0) cfg[page[i].value] = std::max(page[i].lo, std::min(page[i].hi, cfg[page[i].value]));
     for (int i = 0; i < COUNT; i++) if (i < PCT || i == GAME) cfg[i] = cfg[i] != 0;
     Link();

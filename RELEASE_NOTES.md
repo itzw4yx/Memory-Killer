@@ -1,22 +1,20 @@
-# Memory Killer v0.9.0-beta.1
+# Memory Killer v0.9.1-beta.1
 
-First public beta. This is not a stable release.
+Beta release. This is not a stable version.
 
-## Highlights
-- Mem Reduct and ISLC-style cleaning in one small window
-- Game mode: lighter cleaning while you play
-- Color-changing RAM gauge, live graph and tray icon
-- Info buttons that explain the settings
-- Single-file exe
+## New
+- RAM profiles for 4, 8, 12, 16, 24 and 32 GB systems
+- The X button now exits the app after a confirmation prompt
+- First run starts with the recommended profile
 
 ## Known limitations
 - Not yet thoroughly tested on Windows
-- Unsigned exe, SmartScreen may warn you
+- Unsigned exe: SmartScreen may warn you, and Smart App Control on Windows 11 may block it
 - No start-with-Windows option
-- Interface is in Turkish only
+- Interface is mainly in Turkish
 - 64-bit Windows 10 and 11 only
 
 ## Download
-`MemoryKiller.exe`
+`MemoryKiller.exe`, a single file with no extra runtime to install
 
-SHA-256: `d37f1751f882a5a3c3c9a7fed7ab1644bdb419096fcdc1319ec2fd4cc26037cb`
+SHA-256: `d03e2a4f7c46434b6cce596a1f9eddee56ba3016ed5663e4eee3c1fc077b9426`
