@@ -1,7 +1,6 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
-<p align="center"><b>Version 0.10.0-beta.1</b></p>
 
 > **Beta:** This version has not been thoroughly tested yet. Please report bugs under Issues.
 
@@ -28,11 +27,11 @@
 
 ## Installation
 
-1. Download `MemoryKiller.exe` from Releases.
-2. Place it in a folder you can write to and run it.
-3. Approve the administrator prompt.
+Download `MemoryKiller-Setup.exe` from Releases, run it and approve the administrator prompt.
 
-Requirements: 64-bit Windows 10 or 11 and an administrator account. No service or driver is installed. Settings are saved to `settings.ini` next to the exe.
+Requirements: 64-bit Windows 10 or 11. No service or driver is installed. Settings are saved in `%APPDATA%\MemoryKiller`.
+
+While sound is playing, cleaning is gentler to avoid audio crackling.
 
 ## Good to know
 
@@ -45,4 +44,4 @@ Requirements: 64-bit Windows 10 or 11 and an administrator account. No service o
 
 ## Building from source
 
-Install MinGW-w64 (`g++` and `windres` in PATH), then run `build.bat`.
+Install MinGW-w64 (`g++` and `windres` in PATH), then run `build.bat`. To build the setup, run `makensis installer.nsi`.

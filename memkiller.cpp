@@ -12,6 +12,8 @@ using std::min; using std::max;
 #include <vector>
 #include <tlhelp32.h>
 #include <commdlg.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
 #include <algorithm>
 
 typedef LONG (NTAPI *NtSet_t)(INT, PVOID, ULONG);
@@ -176,14 +178,62 @@ static bool Ignored(const std::wstring& n) {
         L"Teams.exe", L"ms-teams.exe", L"Zoom.exe", L"ApplicationFrameHost.exe", L"SearchHost.exe", L"mstsc.exe"};
     return Has(blocked, n) || Has(builtin, n);
 }
-static std::wstring ExeName(HWND h) {
-    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+static std::wstring PidName(DWORD pid) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) return L"";
     wchar_t path[MAX_PATH] = L""; DWORD len = MAX_PATH;
     QueryFullProcessImageNameW(p, 0, path, &len); CloseHandle(p);
     std::wstring s = path;
     return s.substr(s.find_last_of(L'\\') + 1);
+}
+static std::wstring ExeName(HWND h) {
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    return PidName(pid);
+}
+// Exe names of programs that are playing sound right now, on any output device
+static Names AudioApps() {
+    Names found;
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IMMDeviceEnumerator* all = nullptr; IMMDeviceCollection* devices = nullptr; UINT count = 0;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&all))
+        && SUCCEEDED(all->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices))) devices->GetCount(&count);
+    for (UINT d = 0; d < count; d++) {
+        IMMDevice* device = nullptr; IAudioSessionManager2* manager = nullptr; IAudioSessionEnumerator* list = nullptr; int n = 0;
+        if (SUCCEEDED(devices->Item(d, &device))
+            && SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)&manager))
+            && SUCCEEDED(manager->GetSessionEnumerator(&list))) list->GetCount(&n);
+        for (int i = 0; i < n; i++) {
+            IAudioSessionControl* c = nullptr; IAudioSessionControl2* c2 = nullptr; AudioSessionState state; DWORD pid = 0;
+            if (FAILED(list->GetSession(i, &c))) continue;
+            if (SUCCEEDED(c->GetState(&state)) && state == AudioSessionStateActive
+                && SUCCEEDED(c->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&c2))) {
+                if (SUCCEEDED(c2->GetProcessId(&pid)) && pid) found.push_back(PidName(pid));
+                else found.push_back(L"system");
+                c2->Release();
+            }
+            c->Release();
+        }
+        if (list) list->Release();
+        if (manager) manager->Release();
+        if (device) device->Release();
+    }
+    if (devices) devices->Release();
+    if (all) all->Release();
+    if (SUCCEEDED(init)) CoUninitialize();
+    return found;
+}
+// Trims programs one by one, leaving the audio engine and the playing apps alone
+static void TrimExcept(const Names& audio) {
+    static const Names keep = {L"audiodg.exe", L"csrss.exe", L"dwm.exe"};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e = {sizeof(e)};
+    for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
+        if (Has(keep, e.szExeFile) || Has(audio, e.szExeFile)) continue;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, FALSE, e.th32ProcessID);
+        if (p) { SetProcessWorkingSetSize(p, (SIZE_T)-1, (SIZE_T)-1); CloseHandle(p); }
+    }
+    CloseHandle(snap);
 }
 static std::wstring RunningGame() {
     std::wstring found;
@@ -260,6 +310,12 @@ static DWORD WINAPI CleanThread(LPVOID param) {
     ULONGLONG before = AvailPhys(), sbBefore = 0, sbAfter = 0, unused = 0;
     Lists(sbBefore, unused);
     auto has = [mask](int bit) { return (mask >> bit) & 1; };
+    Names audio = AudioApps();
+    if (!audio.empty()) {
+        // Sound is playing: no global flush, it makes the audio crackle
+        if (has(WSET)) TrimExcept(audio);
+        mask &= 1 << STANDBY_LOW;
+    }
     if (has(WSET)) failed += !MemCommand(2);
     if (has(SYSCACHE)) failed += !SetSystemFileCacheSize((SIZE_T)-1, (SIZE_T)-1, 0);
     if (has(FILECACHE)) FlushVolumes();
@@ -639,7 +695,7 @@ static void Tick() {
     ULONGLONG sb, fr;
     if ((cfg[ISLC_ON] || inGame) && now - lastIslc > 10000 && Lists(sb, fr) &&
         sb >= (ULONGLONG)cfg[ISLC_STANDBY] && fr < (ULONGLONG)cfg[ISLC_FREE]) {
-        if (MemCommand(4)) status = L2(L"Takılma önleme: önbellek temizlendi", L"Stutter guard: cache cleared");
+        if (MemCommand(AudioApps().empty() ? 4 : 5)) status = L2(L"Takılma önleme: önbellek temizlendi", L"Stutter guard: cache cleared");
         lastIslc = now;
     }
     UpdateTray(NIM_MODIFY);
@@ -725,7 +781,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     SetProcessInformation(GetCurrentProcess(), (PROCESS_INFORMATION_CLASS)4, &throttle, sizeof(throttle));
 
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    iniPath = exe; iniPath = iniPath.substr(0, iniPath.find_last_of(L'\\')) + L"\\settings.ini";
+    std::wstring oldIni = exe; oldIni = oldIni.substr(0, oldIni.find_last_of(L'\\')) + L"\\settings.ini";
+    wchar_t appData[MAX_PATH] = L"";
+    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH)) {
+        std::wstring dir = std::wstring(appData) + L"\\MemoryKiller";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        iniPath = dir + L"\\settings.ini";
+        CopyFileW(oldIni.c_str(), iniPath.c_str(), TRUE); // keep settings from older versions
+    } else iniPath = oldIni;
     cfg[LANG] = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_TURKISH;
     LoadCfg();
     LoadList(L"games", games); LoadList(L"black", blocked);
