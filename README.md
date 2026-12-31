@@ -1,4 +1,3 @@
-@@ -1,105 +1,49 @@
 <p align="center">
   <img src="banner.gif" alt="Memory Killer: a small, clean RAM cleaner for Windows" width="900">
 </p>
