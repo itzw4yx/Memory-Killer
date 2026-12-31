@@ -1,13 +1,12 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
-<p align="center"><b>Version 0.13.0-beta.1</b></p>
-
-> **Beta:** This version has not been thoroughly tested yet. Please report bugs under Issues.
+<p align="center"><b>Version 0.14.0</b></p>
 
 ## Features
 
 - **Status tab (Durum):** color-changing RAM ring, live graph, standby and free memory readings
+- **Audio safe:** apps playing sound and blacklisted apps are never trimmed
 - **Game detection:** full screen detection, your own game list and a blacklist
 - **Cleaning tab:** program memory, standby cache, system cache and advanced cleaning
 - **Automatic cleaning:** by usage percentage or time interval

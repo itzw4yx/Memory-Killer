@@ -1,19 +1,17 @@
-# Memory Killer v0.13.0-beta.1
-
-Beta release. This is not a stable version.
+# Memory Killer v0.14.0
 
 ## Changes
-- Percentage cleaning now works during games: background apps are trimmed, the game is left alone
-- Game mode stays on while the game is running; screenshot tools are no longer detected as games
-- Redesigned Game tab
-- Start minimized and Skip UAC prompt options
-- 12 interface languages (long explanations in Turkish and English)
+- Apps with an audio session (such as Spotify) are no longer trimmed, to prevent crackling
+- Blacklisted apps are never trimmed
+- Automatic cleaning is gentle: background apps one at a time, plus low-priority standby memory
+- The window in front is left alone during automatic cleaning
 
 ## Known limitations
-- Not yet thoroughly tested on Windows
+- Not tested on a wide range of systems
 - No guarantee of stutter-free gaming
+- Gentle cleaning frees less memory than the manual button
 - Unsigned, 64-bit Windows 10 and 11 only
 
 ## SHA-256
-- MemoryKiller-Setup.exe: `d83cfe94ea7f585353614d48d1c6acb436ae5d197c10c8c1afd50d18646f83c4`
-- MemoryKiller.exe: `d059cf18b19fb3da6d18cb42f2dc3b22fb54c8d30f822a0cc2b07fff3fbe5566`
+- MemoryKiller-Setup.exe: `8e240625131e4ac61f64d30b3a5bb331286b20a277a89f3da8d86ac905ebb828`
+- MemoryKiller.exe: `2a1fd99fe32e065e5457b17134221613fff50541d337b654e9c471e3bb2c09e3`

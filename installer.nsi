@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define APP "Memory Killer"
-!define VER "0.13.0-beta.1"
+!define VER "0.14.0"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MemoryKiller"
 Name "${APP}"
 OutFile "MemoryKiller-Setup.exe"
