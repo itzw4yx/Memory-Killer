@@ -1,8 +1,9 @@
 Unicode true
+SetCompressor zlib
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define APP "Memory Killer"
-!define VER "0.15.0"
+!define VER "0.16.0"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MemoryKiller"
 Name "${APP}"
 OutFile "MemoryKiller-Setup.exe"
@@ -28,7 +29,10 @@ Function .onInit
 FunctionEnd
 
 Section
-  ; close a running copy so the exe can be replaced
+  ; close a running copy so the exe can be replaced; ask first so it can save and undo its cache limit
+  FindWindow $0 "MemoryKiller"
+  SendMessage $0 16 0 0 /TIMEOUT=3000 ; WM_CLOSE
+  Sleep 500
   nsExec::Exec '"$SYSDIR\taskkill.exe" /f /im MemoryKiller.exe'
   Sleep 800
   SetShellVarContext all
@@ -46,6 +50,9 @@ SectionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext all
+  FindWindow $0 "MemoryKiller"
+  SendMessage $0 16 0 0 /TIMEOUT=3000 ; WM_CLOSE
+  Sleep 500
   nsExec::Exec '"$SYSDIR\taskkill.exe" /f /im MemoryKiller.exe'
   nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /tn MemoryKiller /f'
   nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /tn MemoryKillerSkipUac /f'
