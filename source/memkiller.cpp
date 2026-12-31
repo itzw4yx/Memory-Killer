@@ -34,13 +34,13 @@ struct CombineInfo { HANDLE event; ULONG_PTR pages; ULONG flags; };
 enum { WSET, SYSCACHE, MODLIST, STANDBY, STANDBY_LOW, FILECACHE, REGCACHE, COMBINE,
        AUTO_PCT_ON, AUTO_TIME_ON, HOTKEY_ON, ISLC_ON, TIMER_ON, TRAY_CLOSE,
        PCT, MINUTES, ISLC_STANDBY, ISLC_FREE, TIMER_US, GAME, LANG, MINIMIZED, SKIP_UAC,
-       HOTKEY_KEY, NOTIFY, CACHE_ON, CACHE_MB, GAME_START, GAME_END, GAME_PRIO, COUNT };
+       HOTKEY_KEY, NOTIFY, CACHE_ON, CACHE_MB, GAME_START, GAME_END, GAME_PRIO, DEEP, COUNT };
 static int cfg[COUNT] = {1,1,0,1,1,1,1,1, 1,0,0,0,0,1, 80,30,1024,1024,500,1,0,0,0,
-    MOD_CONTROL << 8 | VK_F1, 0,0,1024, 0,0,0};
+    MOD_CONTROL << 8 | VK_F1, 0,0,1024, 0,0,0, 0};
 static const wchar_t* keys[COUNT] = {L"wset",L"syscache",L"modlist",L"standby",L"standbylow",L"filecache",
     L"regcache",L"combine",L"autopct",L"autotime",L"hotkey",L"islc",L"timer",L"trayclose",
     L"pct",L"minutes",L"islcstandby",L"islcfree",L"timerus",L"gamemode",L"lang",L"minimized",L"skipuac",
-    L"hotkeycombo",L"notify",L"cachelimit",L"cachemb",L"gamestart",L"gameend",L"gameprio"};
+    L"hotkeycombo",L"notify",L"cachelimit",L"cachemb",L"gamestart",L"gameend",L"gameprio",L"deepstandby"};
 
 static HWND wnd; static HFONT fSmall, fText, fBig;
 static int dpi = 96, tab = 0, info = -1;
@@ -54,7 +54,8 @@ static int history[80], samples = 0, iconKey = -1;
 static HWND edit = nullptr; // inline name editor of the two lists
 #define WM_CLEANED (WM_APP + 1)
 #define WM_ENDEDIT (WM_APP + 3)
-enum { TIMER_TICK = 1, TIMER_CONFIRM = 2, TIMER_SAVE = 3, TIMER_ANIM = 4 };
+enum { TIMER_TICK = 1, TIMER_CONFIRM = 2, TIMER_SAVE = 3 };
+#define WM_FRAME (WM_APP + 4)
 
 static const COLORREF BG = RGB(22,24,29), CARD = RGB(33,36,43), TXT = RGB(236,238,242),
     DIM = RGB(140,146,158), ACC = RGB(86,156,255);
@@ -266,7 +267,7 @@ static ULONGLONG AvailPhys() {
 }
 // Selective trim, used while a game or a blacklisted program has to keep its memory
 static void TrimBackground(std::vector<std::wstring> keep) {
-    for (const wchar_t* n : {L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"smss.exe", L"wininit.exe", L"services.exe", L"lsass.exe", L"MemoryKiller.exe"})
+    for (const wchar_t* n : {L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"smss.exe", L"wininit.exe", L"services.exe", L"lsass.exe", L"MemoryKiller.exe", L"audiodg.exe"})
         keep.push_back(n);
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
@@ -275,20 +276,10 @@ static void TrimBackground(std::vector<std::wstring> keep) {
         if (Has(keep, e.szExeFile)) continue;
         if (HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) {
             SetProcessWorkingSetSize(p, (SIZE_T)-1, (SIZE_T)-1); CloseHandle(p);
-            Sleep(20); // spread the work so nothing spikes
+            Sleep(5); // spread the work so nothing spikes
         }
     }
     CloseHandle(snap);
-}
-static bool AnyRunning(const std::vector<std::wstring>& names) {
-    if (names.empty()) return false;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return true; // unknown: protect
-    PROCESSENTRY32W e = {sizeof(e)}; bool found = false;
-    for (BOOL more = Process32FirstW(snap, &e); more && !found; more = Process32NextW(snap, &e))
-        found = Has(names, e.szExeFile);
-    CloseHandle(snap);
-    return found;
 }
 static std::vector<std::wstring> keepNames;
 static bool Lists(ULONGLONG& standbyMB, ULONGLONG& freeMB);
@@ -299,14 +290,12 @@ static DWORD WINAPI CleanThread(LPVOID param) {
     ULONGLONG before = AvailPhys();
     auto has = [mask](int bit) { return (mask >> bit) & 1; };
     if (has(COMBINE)) { CombineInfo c = {}; NtSet(130, &c, sizeof(c)); }
-    // one kernel call empties everything; it has no exceptions, so protected programs need the loop
-    if (has(TRIM)) {
-        if (AnyRunning(keepNames) || !MemCommand(2)) TrimBackground(keepNames);
-    }
+    // the one-call "empty all working sets" has no exceptions, so trim process by process
+    if (has(TRIM)) TrimBackground(keepNames);
     if (has(SYSCACHE)) SetSystemFileCacheSize((SIZE_T)-1, (SIZE_T)-1, 0);
     if (has(FILECACHE)) FlushVolumes();
     if (has(MODLIST)) MemCommand(3);
-    if (has(STANDBY)) MemCommand(4);
+    if (has(DEEP)) MemCommand(4);
     if (has(STANDBY_LOW)) MemCommand(5);
     if (has(REGCACHE)) NtSet(155, nullptr, 0);
     ULONGLONG after = AvailPhys();
@@ -326,7 +315,8 @@ static bool Clean(CleanKind kind = MANUAL) {
     // every cleaning runs at full strength; only the game and the blacklist keep their memory
     keepNames = blocked;
     if (inGame) keepNames.push_back(gameName);
-    mask |= 1 << MODLIST;
+    // modified list and full standby purge are opt-in: they can make audio crackle
+    mask |= cfg[DEEP] << DEEP;
     if (cfg[STANDBY]) mask |= 1 << STANDBY_LOW;
     if (cfg[WSET]) mask |= 1 << TRIM;
     mask &= ~(1 << WSET);
@@ -427,11 +417,6 @@ static HICON DrawIcon32(int pct) {
     GraphicsPath body;
     RoundRect(body, 0, 0, (REAL)sz, sz * .28f);
     g.FillPath(&fill, &body);
-    float line = std::max(1.f, sz / 20.f); // thin inner rim
-    GraphicsPath inner;
-    RoundRect(inner, line / 2, line / 2, sz - line, sz * .28f - line / 2);
-    Pen rim(Color(110, 255, 255, 255), line);
-    g.DrawPath(&rim, &inner);
 
     // Draw the digits on their own layer, then centre their real pixels, not the font's line box
     FontFamily segoe(L"Segoe UI");
@@ -463,8 +448,26 @@ static HICON DrawIcon32(int pct) {
         int w = right - left + 1, h = bottom - top + 1;
         g.DrawImage(&layer, Rect((sz - w) / 2, (sz - h) / 2, w, h), left, top, w, h, UnitPixel);
     }
-    HICON icon = nullptr;
-    bmp.GetHICON(&icon);
+    // 32-bit DIB with straight alpha, so no background colour gets blended into the edges
+    BITMAPV5HEADER bi = {};
+    bi.bV5Size = sizeof(bi); bi.bV5Width = sz; bi.bV5Height = -sz; bi.bV5Planes = 1; bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000; bi.bV5GreenMask = 0x0000FF00; bi.bV5BlueMask = 0x000000FF; bi.bV5AlphaMask = 0xFF000000;
+    DWORD* bits = nullptr;
+    HBITMAP color = CreateDIBSection(nullptr, (BITMAPINFO*)&bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0);
+    if (!color) return nullptr;
+    std::vector<BYTE> hole((size_t)((sz + 15) / 16 * 2) * sz, 0); // AND mask: 1 = fully transparent
+    DWORD clear = (DWORD)GetRValue(c) << 16 | (DWORD)GetGValue(c) << 8 | GetBValue(c);
+    for (int y = 0; y < sz; y++)
+        for (int x = 0; x < sz; x++) {
+            Color px; bmp.GetPixel(x, y, &px);
+            bits[y * sz + x] = px.GetAlpha() ? px.GetValue() : clear;
+            if (!px.GetAlpha()) hole[y * ((sz + 15) / 16 * 2) + x / 8] |= 0x80 >> (x % 8);
+        }
+    HBITMAP mask = CreateBitmap(sz, sz, 1, 1, hole.data());
+    ICONINFO ii = {TRUE, 0, 0, mask, color};
+    HICON icon = CreateIconIndirect(&ii);
+    DeleteObject(mask); DeleteObject(color);
     return icon;
 }
 static HICON NumberIcon(int pct) {
@@ -548,8 +551,12 @@ struct Item { const wchar_t* label; int toggle, value, step, lo, hi; const wchar
 static const Item pageClean[] = {
     {L"Program belleği", WSET, -1, 0, 0, 0, L"", L"Açık programların RAM'de tuttuğu veriyi boşaltır. Yüzde hemen düşer.", 0,
      L"Oyunun belleğine dokunulmaz, diğer programlar temizlenir.", L"Programlar veriyi geri yüklerken takılma ve kare düşüşü olabilir."},
-    {L"Standby önbelleği", STANDBY, -1, 0, 0, 0, L"", L"Windows'un son kullanılan dosyaları hazır tuttuğu önbelleği siler.", 1,
+    {L"Standby önbelleği", STANDBY, -1, 0, 0, 0, L"", L"Windows'un önbelleğinin düşük öncelikli kısmını siler.", 1,
      L"Yalnızca önbellek dolunca takılan oyunlarda işe yarar.", L"Silinen dosyalar diskten tekrar okunur, ilk yükleme yavaşlayabilir."},
+    {L"Derin Standby temizliği", DEEP, -1, 0, 0, 0, L"", L"Standby önbelleğinin tamamını siler.", 1,
+     L"Ses veya oyun açıkken kapalı tut.", L"Takılma ve cızırtı yapabilir; dosyalar diskten tekrar okunur."},
+    {L"Değiştirilmiş sayfa listesi (Modified)", MODLIST, -1, 0, 0, 0, L"", L"Diske yazılmayı bekleyen bellek sayfalarını hemen yazdırır.", 1,
+     L"Ses veya oyun açıkken kapalı tut.", L"Yoğun disk yazımı takılma ve cızırtı yapabilir."},
     {L"Sistem önbelleği", SYSCACHE, -1, 0, 0, 0, L"", L"Dosya ve kayıt defteri önbelleklerini boşaltır, bekleyen yazmaları diske aktarır.", 0,
      L"Oyun sırasında da temizlenir.", L"Kısa süreli disk kullanımı yaratır."},
     {L"Dolunca temizle", AUTO_PCT_ON, PCT, 5, 30, 95, L"%", L"RAM kullanımı bu yüzdeye ulaşınca temizler, en sık dakikada bir.", 2,
@@ -584,21 +591,20 @@ static const Item pageSet[] = {
     {L"Özel kısayol tuşu", HOTKEY_ON, -1, 0, 0, 0, L"", L"Atadığın tuş birleşimiyle elle temizlik yapar. Değiştirmek için kutuya tıkla.", 1,
      L"Oyun bu tuşları kullanıyorsa çakışır.", L"Beklemedeyken etkisi yoktur."}};
 static const Item* Page() { return tab == 1 ? pageClean : tab == 2 ? pageIslc : tab == 3 ? pageGame : pageSet; }
-static int Rows() { return tab == 1 ? 7 : tab == 2 ? 6 : tab == 3 ? 3 : 1; }
+static int Rows() { return tab == 1 ? 9 : tab == 2 ? 6 : tab == 3 ? 3 : 1; }
 static void Link() {
     cfg[STANDBY_LOW] = cfg[STANDBY];
     cfg[FILECACHE] = cfg[REGCACHE] = cfg[SYSCACHE];
-    cfg[MODLIST] = 0;
     cfg[COMBINE] = cfg[WSET];
 }
 static int Para(HDC dc, const wchar_t* src, int y, COLORREF c, HFONT f, bool draw) {
     std::wstring tr = T(src); const wchar_t* s = tr.c_str();
-    RECT r = {S(30), S(y), S(330), S(y)};
+    RECT r = {S(36), S(y), S(324), S(y)};
     SelectObject(dc, f); SetTextColor(dc, c);
     DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
-    r.right = S(330);
+    r.right = S(324);
     if (draw) DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
-    return MulDiv(r.bottom, 96, dpi) + 6;
+    return MulDiv(r.bottom, 96, dpi) + 4;
 }
 // RAM profiles: safe values for gaming. Program memory, system cache and ISLC stay off.
 static const int ramSizes[6] = {4, 8, 12, 16, 24, 32};
@@ -618,18 +624,26 @@ static int Recommended() {
 }
 static void ApplyProfile(int p) {
     cfg[WSET] = cfg[SYSCACHE] = 1;
-    cfg[MODLIST] = cfg[AUTO_TIME_ON] = cfg[ISLC_ON] = cfg[TIMER_ON] = 0;
+    cfg[DEEP] = cfg[MODLIST] = cfg[AUTO_TIME_ON] = cfg[ISLC_ON] = cfg[TIMER_ON] = 0;
     cfg[STANDBY] = cfg[AUTO_PCT_ON] = cfg[GAME] = 1;
     cfg[PCT] = autoPct[p]; cfg[ISLC_STANDBY] = 1024; cfg[ISLC_FREE] = freeMB[p];
     Link();
 }
 // the sixth row of the smoothness page sits under its own heading
-static int RowY(int i) { return tab == 2 && i == 5 ? 306 : 50 + i * 38 + 22 * (1 + i / 3); }
+// The cleaning page has nine rows (groups of 5, 3, 1), so its rows are slightly tighter
+static int Group(int i) { return tab == 1 ? (i < 5 ? 0 : i < 8 ? 1 : 2) : tab == 2 && i == 5 ? 2 : i / 3; }
+static bool GroupStart(int i) { return i == 0 || Group(i) != Group(i - 1); }
+static int RowH() { return tab == 1 ? 32 : 34; }
+static int RowY(int i) {
+    if (tab == 1) return 44 + 20 * (Group(i) + 1) + 36 * i;
+    return tab == 2 && i == 5 ? 306 : 50 + i * 38 + 22 * (1 + i / 3);
+}
 // Recommended setting for this PC's RAM; returns empty when there is no single right answer
 static std::wstring Advice(const Item& it, bool apply) {
     int p = Recommended(), on = -1, value = -1;
     int key = it.toggle >= 0 ? it.toggle : it.value;
     if (key == WSET || key == STANDBY || key == SYSCACHE || key == GAME) on = 1;
+    else if (key == DEEP || key == MODLIST) on = 0;
     else if (key == CACHE_ON) on = 0;
     else if (key == AUTO_PCT_ON) { on = 1; value = autoPct[p]; }
     else if (key == AUTO_TIME_ON || key == ISLC_ON || key == TIMER_ON) on = 0;
@@ -645,41 +659,67 @@ static std::wstring Advice(const Item& it, bool apply) {
     if (value >= 0) r += (r.empty() ? L"" : L", ") + std::to_wstring(value) + L" " + T(it.unit);
     return r;
 }
-// The explanation above the advice box; returns where it ends
+static const COLORREF EDGE = RGB(52,57,69); // thin card outline
+// 12 px corners (Box takes the corner diameter)
+static void Card(HDC dc, int x, int y, int w, int h) {
+    Box(dc, x, y, w, h, EDGE, 24);
+    Box(dc, x + 1, y + 1, w - 2, h - 2, CARD, 22);
+}
+// Title card and effect card; returns where the second one ends
 static int InfoBody(HDC dc, const Item& it, HFONT head, HFONT body, bool draw) {
     const wchar_t* v[] = {L"Oyun için: uygun değil", L"Oyun için: duruma göre", L"Oyun için: uygun"};
     const int level[] = {90, 50, 0};
-    int y = Para(dc, it.label, 12, ACC, head, draw);
-    y = Para(dc, it.what, y, TXT, body, draw) + 2;
-    y = Para(dc, v[it.verdict], y, Level(level[it.verdict]), head, draw);
-    y = Para(dc, it.game, y, TXT, body, draw);
-    if (draw) Box(dc, 30, y, 300, 2, DIM);
-    y = Para(dc, L"Performans etkisi", y + 8, DIM, head, draw);
-    return Para(dc, it.perf, y, TXT, body, draw);
+    auto title = [&](int y, bool d) {
+        y = Para(dc, it.label, y + 10, ACC, head, d);
+        return Para(dc, it.what, y, TXT, body, d) + 6;
+    };
+    int end1 = title(10, false);
+    if (draw) { Card(dc, 24, 10, 312, end1 - 10); title(10, true); }
+    int top = end1 + 8;
+    auto effect = [&](bool d) {
+        int y = Para(dc, it.game, top + 40, TXT, body, d) + 4;
+        if (d) Box(dc, 36, y, 288, 1, EDGE);
+        y = Para(dc, L"Performans etkisi", y + 7, DIM, head, d);
+        return Para(dc, it.perf, y, TXT, body, d) + 6;
+    };
+    int end2 = effect(false);
+    if (draw) {
+        Card(dc, 24, top, 312, end2 - top);
+        COLORREF c = Level(level[it.verdict]);
+        std::wstring badge = T(v[it.verdict]);
+        SIZE sz; SelectObject(dc, fSmall); GetTextExtentPoint32W(dc, badge.c_str(), (int)badge.size(), &sz);
+        int w = std::min((int)MulDiv(sz.cx, 96, dpi) + 24, 288);
+        COLORREF tint = RGB((GetRValue(c) + 5 * GetRValue(CARD)) / 6, (GetGValue(c) + 5 * GetGValue(CARD)) / 6,
+                            (GetBValue(c) + 5 * GetBValue(CARD)) / 6);
+        Box(dc, 36, top + 10, w, 22, tint, 22);
+        Text(dc, badge, 40, top + 10, w - 8, 22, fSmall, c, DT_CENTER);
+        effect(true);
+    }
+    return end2;
 }
-static void Info(HDC dc) {
-    const Item& it = Page()[info];
-    Box(dc, 0, 0, 360, 450, CARD, 1);
-    // longer languages get a smaller size until everything clears the advice box
-    for (int px = 15; px >= 11; px--) {
+static void Info(HDC dc, const Item& it) {
+    Box(dc, -10, -10, 380, 640, BG);
+    // longer languages get a smaller size until both cards clear the advice card
+    for (int px = 14; px >= 10; px--) {
         auto font = [](int size, int weight) {
             return CreateFontW(-S(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         };
-        HFONT head = font(px, FW_SEMIBOLD), body = font(px, FW_NORMAL);
-        bool fits = InfoBody(dc, it, head, body, false) <= 312 || px == 11;
+        HFONT head = font(px + 1, FW_SEMIBOLD), body = font(px, FW_NORMAL);
+        bool fits = InfoBody(dc, it, head, body, false) <= 292 || px == 10;
         if (fits) InfoBody(dc, it, head, body, true);
         SelectObject(dc, fSmall); DeleteObject(head); DeleteObject(body);
         if (fits) break;
     }
     std::wstring advice = Advice(it, false);
-    Box(dc, 24, 310, 312, 100, BG);
-    Text(dc, std::to_wstring(RamGB()) + L" " + T(L"GB RAM için öneri"), 30, 316, 300, 20, fSmall, DIM, DT_CENTER);
-    Text(dc, advice.empty() ? T(L"İsteğe bağlı") : advice, 30, 338, 300, 26, fText, TXT, DT_CENTER);
+    Card(dc, 24, 298, 312, 104);
+    Text(dc, std::to_wstring(RamGB()) + L" " + T(L"GB RAM için öneri"), 36, 304, 288, 20, fSmall, DIM, DT_CENTER);
+    Text(dc, advice.empty() ? T(L"İsteğe bağlı") : advice, 36, advice.empty() ? 340 : 326, 288, 26, fText, TXT, DT_CENTER);
     if (!advice.empty()) {
-        Box(dc, 80, 370, 200, 32, ACC);
-        Text(dc, L"Öneriyi uygula", 84, 370, 192, 32, fText, BG, DT_CENTER);
+        Box(dc, 80, 360, 200, 32, ACC, 24);
+        Text(dc, L"Öneriyi uygula", 84, 360, 192, 32, fText, BG, DT_CENTER);
     }
-    Text(dc, L"Kapatmak için tıkla", 16, 420, 328, 24, fSmall, DIM, DT_CENTER);
+    Card(dc, 110, 411, 140, 30);
+    Text(dc, L"Kapat", 114, 411, 132, 30, fSmall, TXT, DT_CENTER);
 }
 
 
@@ -738,21 +778,101 @@ static void Graph(HDC dc, COLORREF c) {
     SelectObject(dc, pen); Polyline(dc, p, samples);
     SelectObject(dc, oldPen); SelectObject(dc, oldBrush); DeleteObject(pen);
 }
-// Ring and percentage glide to the real load; the 15 ms timer exists only while they move.
+// Ring and percentage glide to the real load; the frame clock runs only while they move.
 static Spring ring_(-1);
 static bool animating = false;
+// Frame clock: a thread that follows the screen's vertical sync and exists only while something moves
+static volatile LONG clockRun = 0, framePending = 0;
+static float framePeriod = 1.f / 60; // seconds, from the monitor the window is on
+static LONGLONG frameLast = 0;
+static LONGLONG Counter() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static float Seconds(LONGLONG ticks) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (float)((double)ticks / f.QuadPart); }
+static DWORD WINAPI FrameClock(LPVOID run) {
+    while (clockRun == (LONG)(LONG_PTR)run) {
+        LONGLONG start = Counter();
+        HRESULT hr = DwmFlush(); // returns after the next composed frame
+        float spent = Seconds(Counter() - start), rest = framePeriod - spent;
+        if (FAILED(hr) || (spent < framePeriod / 4 && rest > .001f)) Sleep((DWORD)(rest * 1000)); // never spin
+        if (!InterlockedExchange(&framePending, 1)) PostMessageW(wnd, WM_FRAME, 0, 0);
+    }
+    return 0;
+}
+static void StartClock() {
+    if (animating) return;
+    MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
+    DEVMODEW mode = {}; mode.dmSize = sizeof(mode);
+    int hz = 60;
+    if (GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO*)&mi)
+        && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+        hz = (int)mode.dmDisplayFrequency;
+    framePeriod = 1.f / hz;
+    frameLast = Counter(); framePending = 0;
+    LONG run = InterlockedIncrement(&clockRun);
+    HANDLE t = CreateThread(nullptr, 65536, FrameClock, (LPVOID)(LONG_PTR)run, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (t) { animating = true; CloseHandle(t); }
+}
+static void StopClock() { InterlockedIncrement(&clockRun); animating = false; }
 static int Shown(int load) {
     if (ring_.x < 0) ring_ = Spring((float)load); // first paint: no sweep from zero
     ring_.to = (float)load;
-    if ((ring_.x != ring_.to || ring_.v != 0) && !animating) animating = SetTimer(wnd, TIMER_ANIM, 15, nullptr) != 0;
+    if (ring_.x != ring_.to || ring_.v != 0) StartClock();
     return std::max(0, std::min(100, (int)(ring_.x + .5f)));
 }
+// Tab pill: under-damped springs, so it runs slightly past the target and settles back
+static Spring pillX(-1), pillW(0);
+static void Pill(HDC dc, int x, int w) {
+    if (pillX.x < 0) { pillX = Spring((float)x); pillW = Spring((float)w); } // first paint: already in place
+    pillX.to = (float)x; pillW.to = (float)w;
+    if (pillX.x != pillX.to || pillW.x != pillW.to) StartClock();
+    using namespace Gdiplus;
+    Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    float k = dpi / 96.f, X = pillX.x * k, Y = 10 * k, W = pillW.x * k, H = 26 * k; // floats: no pixel stepping
+    GraphicsPath p;
+    p.AddArc(X, Y, H, H, 90, 180); p.AddArc(X + W - H, Y, H, H, 270, 180);
+    p.CloseFigure();
+    SolidBrush fill(Color(75, 135, 200, 255)); // translucent light blue
+    g.FillPath(&fill, &p);
+}
+// Advances one spring; snaps once the rest of the motion is too small to see
+static bool Glide(Spring& a, float dt, float damping) {
+    a.step(dt, 380, damping);
+    if (std::fabs(a.to - a.x) < .3f && std::fabs(a.v) < 6) { a.x = a.to; a.v = 0; }
+    return a.x != a.to || a.v != 0;
+}
+// Info screen fades and grows in, and leaves the same way
+static Spring infoFade(0);
+static const Item* infoItem = nullptr;
+static void Overlay(HDC dc, int w, int h) {
+    if (info >= 0) infoItem = &Page()[info];
+    infoFade.to = info >= 0 ? 1.f : 0.f;
+    if (infoFade.x != infoFade.to || infoFade.v != 0) StartClock();
+    float t = std::max(0.f, std::min(1.f, infoFade.x));
+    if (!infoItem || t <= 0) return;
+    if (t >= 1) { Info(dc, *infoItem); return; }
+    HDC layer = CreateCompatibleDC(dc); HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
+    HGDIOBJ old = SelectObject(layer, bmp); SetBkMode(layer, TRANSPARENT);
+    Info(layer, *infoItem);
+    float scale = .94f + .06f * t;
+    int sw = (int)(w * scale), sh = (int)(h * scale);
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, (BYTE)(255 * t), 0};
+    SetStretchBltMode(dc, HALFTONE);
+    AlphaBlend(dc, (w - sw) / 2, (h - sh) / 2, sw, sh, layer, 0, 0, w, h, blend);
+    SelectObject(layer, old); DeleteObject(bmp); DeleteDC(layer);
+}
 static void Animate() {
-    bool seen = IsWindowVisible(wnd) && !IsIconic(wnd) && tab == 0 && info < 0;
-    if (!seen) { ring_.x = ring_.to; ring_.v = 0; }
-    ring_.step(1.f / 64, 380, 39); // critically damped: fast, no overshoot
-    if (ring_.x == ring_.to && ring_.v == 0) { KillTimer(wnd, TIMER_ANIM); animating = false; }
-    if (seen) InvalidateRect(wnd, nullptr, FALSE);
+    if (!animating) return; // a frame that was still queued when the clock stopped
+    LONGLONG now = Counter();
+    float dt = std::min(Seconds(now - frameLast), 1.f / 30); // real time, so speed is the same at any Hz
+    frameLast = now;
+    bool seen = IsWindowVisible(wnd) && !IsIconic(wnd);
+    if (!seen) { pillX.x = pillX.to; pillW.x = pillW.to; pillX.v = pillW.v = 0; }
+    if (!seen || tab != 0 || info >= 0) { ring_.x = ring_.to; ring_.v = 0; }
+    if (!seen) { infoFade.x = infoFade.to; infoFade.v = 0; }
+    infoFade.step(dt, 600, 49);
+    ring_.step(dt, 380, 39); // critically damped: fast, no overshoot
+    bool x = Glide(pillX, dt, 26), w = Glide(pillW, dt, 26);
+    if (!x && !w && ring_.x == ring_.to && ring_.v == 0 && infoFade.x == infoFade.to && infoFade.v == 0) StopClock();
+    if (seen) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 }
 static void Paint(HDC dc) {
     Box(dc, -10, -10, 380, 640, BG);
@@ -780,12 +900,15 @@ static void Paint(HDC dc) {
         std::wstring t = T(tabs[i]); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz);
         tabWidth[i] = MulDiv(sz.cx, 96, dpi) + 2; total += tabWidth[i];
     }
+    {
+        int gap = (312 - total) / 4, pad = std::max(3, std::min(8, gap / 2)), x = 24;
+        for (int i = 0; i < tab; i++) x += tabWidth[i] + gap;
+        Pill(dc, x - pad, std::max(26, tabWidth[tab] + 2 * pad));
+    }
     for (int i = 0, x = 24; i < 5; x += tabWidth[i] + (312 - total) / 4, i++) {
         tabLeft[i] = x;
         Text(dc, tabs[i], x, 8, tabWidth[i], 30, tabFont, i == tab ? TXT : DIM, DT_CENTER);
-        if (i == tab) Box(dc, x, 38, tabWidth[i], 3, ACC);
     }
-    if (info >= 0) { Info(dc); return; }
     if (tab == 0) {
         MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m);
         COLORREF c = Level(m.dwMemoryLoad);
@@ -880,18 +1003,18 @@ static void Paint(HDC dc) {
     }
     const wchar_t* heads[2][3] = {{L"Ne temizlensin", L"Ne zaman temizlensin", L"Oyun"}, {L"Önbellek temizliği", L"Zamanlayıcı", L"Sistem önbelleği"}};
     for (int i = 0; i < Rows(); i++) {
-        const Item& it = Page()[i]; int y = RowY(i);
-        if (i % 3 == 0 || (tab == 2 && i == 5)) Text(dc, heads[tab - 1][tab == 2 && i == 5 ? 2 : i / 3], 26, y - 21, 310, 18, fSmall, ACC);
-        Box(dc, 24, y, 312, 34, CARD);
-        if (it.toggle >= 0) Toggle(dc, y + 9, cfg[it.toggle]);
-        Text(dc, it.label, 72, y, it.value >= 0 ? 123 : 232, 34, fSmall, TXT);
+        const Item& it = Page()[i]; int y = RowY(i), h = RowH(), o = (h - 34) / 2;
+        if (GroupStart(i)) Text(dc, heads[tab - 1][Group(i)], 26, y - 21, 310, 18, fSmall, ACC);
+        Box(dc, 24, y, 312, h, CARD);
+        if (it.toggle >= 0) Toggle(dc, y + 9 + o, cfg[it.toggle]);
+        Text(dc, it.label, 72, y, it.value >= 0 ? 123 : 232, h, fSmall, TXT);
         if (it.value >= 0) {
-            Box(dc, 198, y + 5, 102, 24, BG);
-            Text(dc, L"−", 198, y + 5, 22, 24, fText, DIM, DT_CENTER);
-            Text(dc, std::to_wstring(cfg[it.value]) + L" " + T(it.unit), 220, y + 5, 58, 24, fSmall, TXT, DT_CENTER);
-            Text(dc, L"+", 278, y + 5, 22, 24, fText, DIM, DT_CENTER);
+            Box(dc, 198, y + 5 + o, 102, 24, BG);
+            Text(dc, L"−", 198, y + 5 + o, 22, 24, fText, DIM, DT_CENTER);
+            Text(dc, std::to_wstring(cfg[it.value]) + L" " + T(it.unit), 220, y + 5 + o, 58, 24, fSmall, TXT, DT_CENTER);
+            Text(dc, L"+", 278, y + 5 + o, 22, 24, fText, DIM, DT_CENTER);
         }
-        InfoButton(dc, y + 8);
+        InfoButton(dc, y + 8 + o);
     }
 }
 
@@ -1343,7 +1466,7 @@ static void Refresh() {
 }
 static void Click(int x, int y) {
     if (info >= 0) { // overlay covers the whole window
-        if (x >= 80 && x < 280 && y >= 370 && y < 402 && !Advice(Page()[info], false).empty()) {
+        if (x >= 80 && x < 280 && y >= 360 && y < 392 && !Advice(Page()[info], false).empty()) {
             bool was = cfg[GAME];
             Advice(Page()[info], true);
             if (Page()[info].toggle == AUTO_PCT_ON) lastClean = 0;
@@ -1391,7 +1514,7 @@ static void Click(int x, int y) {
         }
     } else {
         int i = 0;
-        while (i < Rows() && !(y >= RowY(i) && y < RowY(i) + 34)) i++;
+        while (i < Rows() && !(y >= RowY(i) && y < RowY(i) + RowH())) i++;
         if (i >= Rows()) return;
         const Item& it = Page()[i];
         bool was = cfg[GAME];
@@ -1427,7 +1550,7 @@ static void Tick() {
     ULONGLONG sb, fr;
     if ((cfg[ISLC_ON] || inGame) && now - lastIslc > 30000 && Lists(sb, fr) &&
         sb >= (ULONGLONG)cfg[ISLC_STANDBY] && fr < (ULONGLONG)cfg[ISLC_FREE]) {
-        if (MemCommand(4)) { status = L"Takılma önleme: önbellek temizlendi"; Refresh(); }
+        if (MemCommand(cfg[DEEP] ? 4 : 5)) { status = L"Takılma önleme: önbellek temizlendi"; Refresh(); }
         lastIslc = now;
     }
     UpdateTray(NIM_MODIFY);
@@ -1461,6 +1584,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         HDC mem = CreateCompatibleDC(dc); HBITMAP bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
         HGDIOBJ old = SelectObject(mem, bmp); SetBkMode(mem, TRANSPARENT);
         Paint(mem);
+        Overlay(mem, r.right, r.bottom);
         BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
@@ -1491,7 +1615,6 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); FlushCfg(); }
         else if (w == TIMER_CONFIRM) { KillTimer(h, TIMER_CONFIRM); if (cfg[GAME]) { Evaluate(); inGame = CheckGame(); GameSync(); } }
-        else if (w == TIMER_ANIM) Animate();
         else Tick();
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
@@ -1512,6 +1635,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (autoClean && cfg[NOTIFY] && !inGame && !IsWindowVisible(h)) Balloon(freed);
         Refresh();
         return 0; }
+    case WM_FRAME: Animate(); InterlockedExchange(&framePending, 0); return 0;
     case WM_HOTKEY: Clean(); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_APP:
         if (LOWORD(l) == WM_LBUTTONUP) Show();
@@ -1576,7 +1700,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int) {
         cfg[SKIP_UAC] = Tasks().Exists(L"MemoryKillerSkipUac");
     dirty = true;
     for (const Item* page : {pageClean, pageIslc})
-        for (int i = 0; i < (page == pageClean ? 7 : 6); i++)
+        for (int i = 0; i < (page == pageClean ? 9 : 6); i++)
             if (page[i].value >= 0) cfg[page[i].value] = std::max(page[i].lo, std::min(page[i].hi, cfg[page[i].value]));
     for (int i = 0; i < COUNT; i++) if (i < PCT || i == GAME || i == MINIMIZED || i == SKIP_UAC || i == NOTIFY || i == CACHE_ON || i >= GAME_START) cfg[i] = cfg[i] != 0;
     if (!(cfg[HOTKEY_KEY] & 0xFF) || cfg[HOTKEY_KEY] > 0xFFF) cfg[HOTKEY_KEY] = MOD_CONTROL << 8 | VK_F1;
