@@ -289,8 +289,9 @@ static bool DetectGame() {
     if (!held.empty()) gameName = held;
     return !held.empty();
 }
-// Adds every program that owns an audio session (playing or paused) on any active output
-static void AudioApps(std::vector<std::wstring>& keep) {
+// Adds every program that is playing on any active output; returns true if anything is
+static bool AudioApps(std::vector<std::wstring>& keep) {
+    bool playing = false;
     HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IMMDeviceEnumerator* devices = nullptr; IMMDeviceCollection* list = nullptr;
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&devices))
@@ -308,7 +309,11 @@ static void AudioApps(std::vector<std::wstring>& keep) {
                     if (SUCCEEDED(control->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&info))) {
                         info->GetProcessId(&pid); info->Release();
                     }
+                    AudioSessionState state = AudioSessionStateInactive;
+                    control->GetState(&state);
                     control->Release();
+                    if (state != AudioSessionStateActive) continue;
+                    playing = true; // system sounds report pid 0 and still count
                     if (!pid) continue;
                     if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
                         wchar_t path[MAX_PATH] = L""; DWORD len = MAX_PATH;
@@ -327,17 +332,34 @@ static void AudioApps(std::vector<std::wstring>& keep) {
     if (list) list->Release();
     if (devices) devices->Release();
     if (SUCCEEDED(init)) CoUninitialize();
+    return playing;
+}
+// The audio services live in shared svchost processes, so they are protected by PID
+static std::vector<DWORD> AudioServices() {
+    std::vector<DWORD> pids;
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager) return pids;
+    for (const wchar_t* name : {L"Audiosrv", L"AudioEndpointBuilder"}) {
+        if (SC_HANDLE service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS)) {
+            SERVICE_STATUS_PROCESS info = {}; DWORD bytes = 0;
+            if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&info, sizeof(info), &bytes) && info.dwProcessId)
+                pids.push_back(info.dwProcessId);
+            CloseServiceHandle(service);
+        }
+    }
+    CloseServiceHandle(manager);
+    return pids;
 }
 // Gentle cleaning: one program at a time, never the protected ones
 static void TrimBackground(std::vector<std::wstring> keep) {
-    AudioApps(keep);
-    for (const wchar_t* n : {L"dwm.exe", L"audiodg.exe", L"csrss.exe", L"winlogon.exe", L"Spotify.exe", L"Discord.exe", L"MemoryKiller.exe"})
+    std::vector<DWORD> services = AudioServices();
+    for (const wchar_t* n : {L"dwm.exe", L"audiodg.exe", L"csrss.exe", L"winlogon.exe", L"smss.exe", L"wininit.exe", L"services.exe", L"lsass.exe", L"Spotify.exe", L"Discord.exe", L"MemoryKiller.exe"})
         keep.push_back(n);
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     PROCESSENTRY32W e = {sizeof(e)};
     for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
-        if (Has(keep, e.szExeFile)) continue;
+        if (Has(keep, e.szExeFile) || std::find(services.begin(), services.end(), e.th32ProcessID) != services.end()) continue;
         if (HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) {
             SetProcessWorkingSetSize(p, (SIZE_T)-1, (SIZE_T)-1); CloseHandle(p);
             Sleep(20); // spread the work so nothing spikes
@@ -348,14 +370,28 @@ static void TrimBackground(std::vector<std::wstring> keep) {
 static std::vector<std::wstring> keepNames;
 static bool Lists(ULONGLONG& standbyMB, ULONGLONG& freeMB);
 static volatile int cachedCleared = 0;
+static volatile bool audioHold = false;
+enum { FULL_CLEAN = 29, TRIM = 30 };
 static DWORD WINAPI CleanThread(LPVOID param) {
     int mask = (int)(INT_PTR)param, failed = 0;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     ULONGLONG before = AvailPhys(), sbBefore = 0, sbAfter = 0, unused = 0;
     Lists(sbBefore, unused);
-    auto has = [mask](int bit) { return (mask >> bit) & 1; };
+    std::vector<std::wstring> keep = keepNames;
+    bool playing = AudioApps(keep);
+    audioHold = playing;
+    if (playing) {
+        // these stall the disk or evict pages the audio path is using
+        if ((mask >> STANDBY) & 1) mask |= 1 << STANDBY_LOW;
+        mask &= ~(1 << SYSCACHE | 1 << FILECACHE | 1 << MODLIST | 1 << STANDBY | 1 << COMBINE);
+    }
+    auto has = [&mask](int bit) { return (mask >> bit) & 1; };
     if (has(COMBINE)) { CombineInfo c = {}; failed += NtSet(130, &c, sizeof(c)) < 0; }
-    if (has(30)) TrimBackground(keepNames);
+    if (has(TRIM)) {
+        // nothing to protect: empty every working set in one kernel call
+        if (!playing && has(FULL_CLEAN) && keep.empty()) failed += !MemCommand(2);
+        else TrimBackground(keep);
+    }
     if (has(WSET)) failed += !MemCommand(2);
     if (has(SYSCACHE)) failed += !SetSystemFileCacheSize((SIZE_T)-1, (SIZE_T)-1, 0);
     if (has(FILECACHE)) FlushVolumes();
@@ -385,7 +421,8 @@ static void Clean(bool automatic = false) {
         if (!front.empty()) keepNames.push_back(front);
         mask = 1 << STANDBY_LOW;
     }
-    if (cfg[WSET]) mask = (mask & ~(1 << WSET)) | (1 << 30);
+    if (cfg[WSET]) mask = (mask & ~(1 << WSET)) | (1 << TRIM);
+    if (!gentle) mask |= 1 << FULL_CLEAN;
     autoClean = automatic;
     lastClean = GetTickCount64();
     status = L"Temizleniyor";
@@ -815,7 +852,7 @@ static void SelfTest() {
     }
     if (MessageBoxW(wnd, L2(L"Test tüm temizlikleri bir kez çalıştırır. Devam edilsin mi?",
             L"The test runs every cleaning step once. Continue?").c_str(), L"Memory Killer", MB_YESNO) != IDYES) return;
-    std::wstring rep = L"Memory Killer 0.14.0\r\n\r\n";
+    std::wstring rep = L"Memory Killer 0.14.1\r\n\r\n";
     int bad = 0;
     auto line = [&](const wchar_t* tr, const wchar_t* en, bool ok, long code = 0) {
         wchar_t hex[20] = L""; if (!ok && code) swprintf(hex, 20, L" (0x%08lX)", code);
@@ -925,7 +962,8 @@ static void Tick() {
     ULONGLONG sb, fr;
     if ((cfg[ISLC_ON] || inGame) && now - lastIslc > 30000 && Lists(sb, fr) &&
         sb >= (ULONGLONG)cfg[ISLC_STANDBY] && fr < (ULONGLONG)cfg[ISLC_FREE]) {
-        if (MemCommand(4)) status = L2(L"Takılma önleme: önbellek temizlendi", L"Stutter guard: cache cleared");
+        std::vector<std::wstring> unused;
+        if (MemCommand(AudioApps(unused) ? 5 : 4)) status = L2(L"Takılma önleme: önbellek temizlendi", L"Stutter guard: cache cleared");
         lastIslc = now;
     }
     UpdateTray(NIM_MODIFY);
@@ -973,6 +1011,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             SYSTEMTIME t; GetLocalTime(&t); wchar_t at[16]; swprintf(at, 16, L"%02d:%02d ", t.wHour, t.wMinute);
             status = L2(L"Oto ", L"Auto ") + at + status;
         }
+        if (audioHold) status += L2(L" (ses açık)", L" (audio on)");
         if (l) status += L", " + std::to_wstring((int)l) + L2(L" hata", L" failed");
         InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_HOTKEY: Clean(); InvalidateRect(h, nullptr, FALSE); return 0;
@@ -1018,6 +1057,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int) {
     NtSetTimer = (NtSetTimer_t)(void*)GetProcAddress(nt, "NtSetTimerResolution");
     NtQueryTimer = (NtQueryTimer_t)(void*)GetProcAddress(nt, "NtQueryTimerResolution");
     Privilege(L"SeProfileSingleProcessPrivilege"); Privilege(L"SeIncreaseQuotaPrivilege");
+    Privilege(L"SeDebugPrivilege"); // lets the selective trim reach service processes
     // Windows 11: keep the requested resolution while the window is hidden
     struct { ULONG version, control, state; } throttle = {1, 4, 0};
     SetProcessInformation(GetCurrentProcess(), (PROCESS_INFORMATION_CLASS)4, &throttle, sizeof(throttle));
