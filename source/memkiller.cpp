@@ -1,5 +1,6 @@
 #define UNICODE
 #define _UNICODE
+#define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <initguid.h>
 #include <mmdeviceapi.h>
@@ -33,11 +34,11 @@ struct CombineInfo { HANDLE event; ULONG_PTR pages; ULONG flags; };
 
 enum { WSET, SYSCACHE, MODLIST, STANDBY, STANDBY_LOW, FILECACHE, REGCACHE, COMBINE,
        AUTO_PCT_ON, AUTO_TIME_ON, HOTKEY_ON, ISLC_ON, TIMER_ON, TRAY_CLOSE,
-       PCT, MINUTES, ISLC_STANDBY, ISLC_FREE, TIMER_US, GAME, LANG, MINIMIZED, COUNT };
-static int cfg[COUNT] = {1,1,0,1,1,1,1,1, 1,0,0,0,0,1, 80,30,1024,1024,500,1,0,0};
+       PCT, MINUTES, ISLC_STANDBY, ISLC_FREE, TIMER_US, GAME, LANG, MINIMIZED, SKIP_UAC, COUNT };
+static int cfg[COUNT] = {1,1,0,1,1,1,1,1, 1,0,0,0,0,1, 80,30,1024,1024,500,1,0,0,0};
 static const wchar_t* keys[COUNT] = {L"wset",L"syscache",L"modlist",L"standby",L"standbylow",L"filecache",
     L"regcache",L"combine",L"autopct",L"autotime",L"hotkey",L"islc",L"timer",L"trayclose",
-    L"pct",L"minutes",L"islcstandby",L"islcfree",L"timerus",L"gamemode",L"lang",L"minimized"};
+    L"pct",L"minutes",L"islcstandby",L"islcfree",L"timerus",L"gamemode",L"lang",L"minimized",L"skipuac"};
 
 static HWND wnd; static HFONT fSmall, fText, fBig;
 static int dpi = 96, tab = 0, info = -1;
@@ -47,10 +48,11 @@ static ULONGLONG lastClean = 0, lastIslc = 0;
 static UINT taskbarMsg;
 static bool timerActive = false, inGame = false;
 static volatile LONG busy = 0;
-static HWND gameWnd = nullptr;
-static ULONGLONG gameSeen = 0;
 static int history[80], samples = 0, iconKey = -1;
+static HWND edit = nullptr; // inline name editor of the two lists
 #define WM_CLEANED (WM_APP + 1)
+#define WM_ENDEDIT (WM_APP + 3)
+enum { TIMER_TICK = 1, TIMER_CONFIRM = 2, TIMER_SAVE = 3 };
 
 static const COLORREF BG = RGB(22,24,29), CARD = RGB(33,36,43), TXT = RGB(236,238,242),
     DIM = RGB(140,146,158), ACC = RGB(86,156,255);
@@ -60,136 +62,27 @@ static COLORREF Level(int pct) {
 static int Load() { MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m); return (int)m.dwMemoryLoad; }
 static int S(int v) { return MulDiv(v, dpi, 96); }
 
-static const wchar_t* dict[][2] = {
-    {L"Durum", L"Status"},
-    {L"Temizlik", L"Cleaning"},
-    {L"Akıcılık", L"Smooth"},
-    {L"Oyun", L"Game"},
-    {L"Profil", L"Profile"},
-    {L"Ayarlar", L"Settings"},
-    {L"Ne temizlensin", L"What to clean"}, {L"Ne zaman temizlensin", L"When to clean"}, {L"Önbellek temizliği", L"Cache cleaning"}, {L"Zamanlayıcı", L"Timer"},
-    {L"Kullanılan", L"Used"},
-    {L"Sanal bellek", L"Virtual memory"},
-    {L"Standby listesi", L"Standby list"},
-    {L"Boş bellek", L"Free memory"},
-    {L"Zamanlayıcı", L"Timer"},
-    {L"Belleği temizle", L"Clean memory"},
-    {L"Hazır", L"Ready"},
-    {L"Temizleniyor", L"Cleaning"},
-    {L"okunamadı", L"unavailable"},
-    {L"önerilen", L"recommended"},
-    {L"Kapatmak için tıkla", L"Click to close"},
-    {L"Performans etkisi", L"Performance impact"},
-    {L"Oyun için: uygun değil", L"For games: not suitable"},
-    {L"Oyun için: duruma göre", L"For games: depends"},
-    {L"Oyun için: uygun", L"For games: suitable"},
-    {L"Aç", L"Open"},
-    {L"Çıkış", L"Exit"},
-    {L"dk", L"min"},
-    {L"Oyun yok", L"No game"},
-    {L"+ Oyun ekle", L"+ Add game"},
-    {L"+ Kara listeye ekle", L"+ Add to blacklist"},
-    {L"Dosyadan seç...", L"Choose file..."},
-    {L"Oyunlarım", L"My games"},
-    {L"Kara liste", L"Blacklist"},
-    {L"Ctrl+F1 başka programda kullanılıyor", L"Ctrl+F1 is used by another program"},
-    {L"Liste dolu", L"List is full"},
-    {L"Program belleği", L"Program memory"},
-    {L"Standby önbelleği", L"Standby cache"},
-    {L"Sistem önbelleği", L"System cache"},
-    {L"Gelişmiş temizlik", L"Advanced cleaning"},
-    {L"Dolunca temizle", L"Clean when full"},
-    {L"Süreyle temizle", L"Clean on timer"},
-    {L"Ctrl+F1 kısayolu", L"Ctrl+F1 hotkey"},
-    {L"Oyun modu", L"Game mode"},
-    {L"Otomatik temizlik", L"Always on"},
-    {L"Önbellek sınırı", L"Cache limit"},
-    {L"Boş RAM sınırı", L"Free RAM limit"},
-    {L"Hızlı zamanlayıcı", L"Fast timer"},
-    {L"Zamanlayıcı hızı", L"Timer interval"},
-    {L"Açık programların RAM'de tuttuğu veriyi boşaltır. Yüzde hemen düşer.", L"Empties the data open programs keep in RAM. Usage drops at once."},
-    {L"Oyun sırasında kullanılmamalı. Oyun modu bunu oyunda atlar.", L"Not for use during a game. Game mode skips it."},
-    {L"Programlar veriyi geri yüklerken takılma ve kare düşüşü olabilir.", L"Programs may stutter while reloading their data."},
-    {L"Windows'un son kullanılan dosyaları hazır tuttuğu önbelleği siler.", L"Clears the cache of recently used files."},
-    {L"Yalnızca önbellek dolunca takılan oyunlarda işe yarar.", L"Helps only games that stutter when the cache fills."},
-    {L"Silinen dosyalar diskten tekrar okunur, ilk yükleme yavaşlayabilir.", L"Files are read from disk again, so loading may slow."},
-    {L"Dosya ve kayıt defteri önbelleklerini boşaltır, bekleyen yazmaları diske aktarır.", L"Clears file and registry caches and flushes pending writes."},
-    {L"Oyunda gerek yok. Oyun modu bunu oyunda atlar.", L"Not needed in games. Game mode skips it."},
-    {L"Kısa süreli disk kullanımı yaratır.", L"Causes brief disk activity."},
-    {L"Değiştirilmiş sayfaları diske yazar ve aynı içerikli bellek sayfalarını birleştirir.", L"Writes modified pages to disk and merges identical pages."},
-    {L"Uygun değil. Oyun modu bunu oyunda atlar.", L"Not suitable. Game mode skips it."},
-    {L"İşlemci ve disk yükü oluşturur. Kapalı kalması en iyisi.", L"Adds CPU and disk load. Best left off."},
-    {L"RAM kullanımı bu yüzdeye ulaşınca temizler, en sık dakikada bir.", L"Cleans when RAM usage reaches this level, at most once a minute."},
-    {L"Uygun, Oyun modu açık kaldığı sürece.", L"Suitable while Game mode stays on."},
-    {L"Ses çalan uygulamalara ve öndeki pencereye dokunmaz.", L"Leaves apps with sound and the window in front alone."},
-    {L"Belirlediğin dakikada bir temizler.", L"Cleans every chosen number of minutes."},
-    {L"Gerekli değil, kapalı kalabilir.", L"Not necessary, can stay off."},
-    {L"RAM boşken de temizlik yapar, faydası azdır.", L"Cleans even when RAM is free, with little benefit."},
-    {L"Ctrl+F1 ile elle temizlik yapar.", L"Cleans manually with Ctrl+F1."},
-    {L"Oyun bu tuşları kullanıyorsa çakışır.", L"Conflicts if your game uses these keys."},
-    {L"Beklemedeyken etkisi yoktur.", L"No effect while idle."},
-    {L"Oyunu algılar, ağır temizliği durdurur ve takılma önlemeyi çalıştırır.", L"Detects games, pauses heavy cleaning and runs stutter protection."},
-    {L"Oyun oynarken açık tut.", L"Keep it on while gaming."},
-    {L"Takılma riskini azaltır, tamamen yok etmez.", L"Lowers stutter risk but cannot remove it."},
-    {L"Oyun yokken de iki sınır aşılınca standby önbelleğini siler.", L"Also clears the standby cache outside games when both limits are passed."},
-    {L"Oyunlarda Oyun modu bunu zaten yapar.", L"Game mode already does this in games."},
-    {L"Takılma artarsa Oyun modunu da kapatıp dene.", L"If stutter gets worse, try turning Game mode off too."},
-    {L"Standby önbelleği bu boyuta ulaşmadan temizlik yapılmaz.", L"Nothing is cleared until the standby cache reaches this size."},
-    {L"1024 MB iyi bir başlangıçtır.", L"1024 MB is a good start."},
-    {L"Düşük değer daha sık temizlik demektir.", L"A lower value means more frequent cleaning."},
-    {L"Boş RAM bunun altına inmeden temizlik yapılmaz.", L"Nothing is cleared until free RAM drops below this."},
-    {L"Profil sekmesi RAM'ine göre ayarlar.", L"The Profile tab sets it for your RAM."},
-    {L"Yüksek değer daha sık temizlik demektir.", L"A higher value means more frequent cleaning."},
-    {L"Windows zamanlayıcısını daha sık çalıştırır.", L"Runs the Windows timer more often."},
-    {L"Bazı oyunlarda kare zamanlaması düzelebilir. FPS artışı garanti değil.", L"May improve frame pacing in some games. No FPS guarantee."},
-    {L"Güç tüketimi artar. Windows 11'de ek kayıt defteri ayarı gerekebilir.", L"Uses more power. Windows 11 may need a registry setting."},
-    {L"Zamanlayıcı aralığı. 500 µs, 0.5 ms demektir.", L"Timer interval. 500 µs means 0.5 ms."},
-    {L"500 veya 1000 µs denenebilir.", L"Try 500 or 1000 µs."},
-    {L"Küçük değer işlemciyi daha sık uyandırır.", L"A smaller value wakes the CPU more often."},
-    {L"Profil: oyun yokken tam temizlik, oyun varken yalnızca takılma önleme.", L"Profile: full cleaning outside games, only stutter protection in games."},
-    {L"ISLC ve zamanlayıcı ayarları kapalı gelir.", L"Always-on cleaning and the timer stay off."},
-};
-static const wchar_t* shortEn[] = {L"Status",L"Cleaning",L"Smooth",L"Game",L"Settings",L"Used",L"Standby list",L"Free memory",L"Clean memory",L"No game",L"Program memory",L"Standby cache",L"System cache",L"Clean when full",L"Clean on timer",L"Ctrl+F1 hotkey",L"Game mode",L"Always on",L"Cache limit",L"Free RAM limit",L"Fast timer",L"Timer interval",L"What to clean",L"When to clean",L"My games",L"Blacklist",L"Add",L"Start with Windows",L"Start minimized",L"Skip UAC prompt",L"Language",L"Run self-test",L"Open",L"Exit",L"Freed",L"Ready"};
-static const wchar_t* shortLang[][36] = {
-    {L"Status",L"Reinigung",L"Flüssig",L"Spiel",L"Optionen",L"Belegt",L"Standby-Liste",L"Frei",L"Speicher leeren",L"Kein Spiel",L"Programmspeicher",L"Standby-Cache",L"Systemcache",L"Bei voll leeren",L"Nach Zeit leeren",L"Strg+F1 Taste",L"Spielmodus",L"Immer aktiv",L"Cache-Grenze",L"RAM-Grenze",L"Schneller Timer",L"Timer-Intervall",L"Was leeren",L"Wann leeren",L"Meine Spiele",L"Sperrliste",L"Neu",L"Mit Windows starten",L"Minimiert starten",L"UAC überspringen",L"Sprache",L"Selbsttest",L"Öffnen",L"Beenden",L"Befreit",L"Bereit"},
-    {L"Estado",L"Limpieza",L"Fluidez",L"Juego",L"Ajustes",L"Usada",L"Lista standby",L"Libre",L"Limpiar memoria",L"Sin juego",L"Memoria de programas",L"Caché standby",L"Caché del sistema",L"Limpiar al llenarse",L"Limpiar por tiempo",L"Atajo Ctrl+F1",L"Modo juego",L"Siempre activo",L"Límite de caché",L"Límite de RAM libre",L"Temporizador rápido",L"Intervalo",L"Qué limpiar",L"Cuándo limpiar",L"Mis juegos",L"Lista negra",L"Añadir",L"Iniciar con Windows",L"Iniciar minimizado",L"Omitir aviso UAC",L"Idioma",L"Autoprueba",L"Abrir",L"Salir",L"Liberado",L"Listo"},
-    {L"État",L"Nettoyage",L"Fluidité",L"Jeu",L"Réglages",L"Utilisée",L"Liste standby",L"Libre",L"Nettoyer",L"Aucun jeu",L"Mémoire des programmes",L"Cache standby",L"Cache système",L"Nettoyer si plein",L"Nettoyer par délai",L"Raccourci Ctrl+F1",L"Mode jeu",L"Toujours actif",L"Limite du cache",L"Limite RAM libre",L"Minuteur rapide",L"Intervalle",L"Quoi nettoyer",L"Quand nettoyer",L"Mes jeux",L"Liste noire",L"Ajouter",L"Lancer avec Windows",L"Démarrer réduit",L"Ignorer l’alerte UAC",L"Langue",L"Auto-test",L"Ouvrir",L"Quitter",L"Libéré",L"Prêt"},
-    {L"Estado",L"Limpeza",L"Fluidez",L"Jogo",L"Opções",L"Usada",L"Lista standby",L"Livre",L"Limpar memória",L"Sem jogo",L"Memória de programas",L"Cache standby",L"Cache do sistema",L"Limpar quando cheia",L"Limpar por tempo",L"Atalho Ctrl+F1",L"Modo jogo",L"Sempre ativo",L"Limite de cache",L"Limite de RAM livre",L"Timer rápido",L"Intervalo",L"O que limpar",L"Quando limpar",L"Meus jogos",L"Lista negra",L"Adicionar",L"Iniciar com o Windows",L"Iniciar minimizado",L"Ignorar aviso UAC",L"Idioma",L"Autoteste",L"Abrir",L"Sair",L"Liberado",L"Pronto"},
-    {L"Stato",L"Pulizia",L"Fluidità",L"Gioco",L"Opzioni",L"In uso",L"Lista standby",L"Libera",L"Pulisci memoria",L"Nessun gioco",L"Memoria programmi",L"Cache standby",L"Cache di sistema",L"Pulisci se piena",L"Pulisci a tempo",L"Tasti Ctrl+F1",L"Modalità gioco",L"Sempre attivo",L"Limite cache",L"Limite RAM libera",L"Timer rapido",L"Intervallo",L"Cosa pulire",L"Quando pulire",L"I miei giochi",L"Lista nera",L"Aggiungi",L"Avvia con Windows",L"Avvia ridotto",L"Salta avviso UAC",L"Lingua",L"Autotest",L"Apri",L"Esci",L"Liberati",L"Pronto"},
-    {L"Статус",L"Очистка",L"Плавность",L"Игра",L"Опции",L"Занято",L"Список standby",L"Свободно",L"Очистить память",L"Нет игры",L"Память программ",L"Кэш standby",L"Системный кэш",L"При заполнении",L"По таймеру",L"Клавиши Ctrl+F1",L"Игровой режим",L"Всегда",L"Порог кэша",L"Порог свободной RAM",L"Быстрый таймер",L"Интервал",L"Что очищать",L"Когда очищать",L"Мои игры",L"Чёрный список",L"Добавить",L"Запуск с Windows",L"Запускать свёрнутым",L"Без запроса UAC",L"Язык",L"Самопроверка",L"Открыть",L"Выход",L"Освобождено",L"Готово"},
-    {L"Stan",L"Czyszczenie",L"Płynność",L"Gra",L"Opcje",L"Użyte",L"Lista standby",L"Wolne",L"Wyczyść pamięć",L"Brak gry",L"Pamięć programów",L"Pamięć standby",L"Cache systemu",L"Gdy zapełniona",L"Co pewien czas",L"Skrót Ctrl+F1",L"Tryb gry",L"Zawsze",L"Próg cache",L"Próg wolnej RAM",L"Szybki timer",L"Interwał",L"Co czyścić",L"Kiedy czyścić",L"Moje gry",L"Czarna lista",L"Dodaj",L"Start z Windows",L"Start w zasobniku",L"Pomiń monit UAC",L"Język",L"Autotest",L"Otwórz",L"Zakończ",L"Zwolniono",L"Gotowe"},
-    {L"Status",L"Opschonen",L"Soepel",L"Spel",L"Opties",L"Gebruikt",L"Standby-lijst",L"Vrij",L"Geheugen wissen",L"Geen spel",L"Programmageheugen",L"Standby-cache",L"Systeemcache",L"Wissen indien vol",L"Wissen op tijd",L"Ctrl+F1-toets",L"Spelmodus",L"Altijd aan",L"Cachelimiet",L"Vrije RAM-limiet",L"Snelle timer",L"Interval",L"Wat wissen",L"Wanneer wissen",L"Mijn spellen",L"Zwarte lijst",L"Nieuw",L"Starten met Windows",L"Geminimaliseerd",L"UAC overslaan",L"Taal",L"Zelftest",L"Openen",L"Afsluiten",L"Vrijgemaakt",L"Klaar"},
-    {L"Status",L"Bersihkan",L"Mulus",L"Game",L"Opsi",L"Terpakai",L"Daftar standby",L"Bebas",L"Bersihkan memori",L"Tidak ada game",L"Memori program",L"Cache standby",L"Cache sistem",L"Saat penuh",L"Berkala",L"Tombol Ctrl+F1",L"Mode game",L"Selalu aktif",L"Batas cache",L"Batas RAM bebas",L"Timer cepat",L"Interval",L"Yang dibersihkan",L"Kapan",L"Game saya",L"Daftar hitam",L"Tambah",L"Mulai dengan Windows",L"Mulai diperkecil",L"Lewati UAC",L"Bahasa",L"Tes mandiri",L"Buka",L"Keluar",L"Dibebaskan",L"Siap"},
-    {L"状态",L"清理",L"流畅",L"游戏",L"设置",L"已用",L"备用列表",L"可用内存",L"清理内存",L"无游戏",L"程序内存",L"备用缓存",L"系统缓存",L"占满时清理",L"定时清理",L"Ctrl+F1 热键",L"游戏模式",L"始终开启",L"缓存上限",L"可用内存下限",L"高速计时器",L"计时间隔",L"清理内容",L"清理时机",L"我的游戏",L"黑名单",L"添加",L"开机启动",L"启动时最小化",L"跳过 UAC 提示",L"语言",L"自检",L"打开",L"退出",L"已释放",L"就绪"},
-};
+#include "lang.h"
 static const wchar_t* langNames[] = {L"Türkçe", L"English", L"Deutsch", L"Español", L"Français", L"Português", L"Italiano", L"Русский", L"Polski", L"Nederlands", L"Indonesia", L"中文"};
-static std::wstring Short(const std::wstring& en) {
-    if (cfg[LANG] >= 2)
-        for (int i = 0; i < (int)(sizeof(shortEn) / sizeof(*shortEn)); i++)
-            if (en == shortEn[i]) return shortLang[cfg[LANG] - 2][i];
-    return en;
-}
+// Keys are the Turkish strings; anything that is not a key (file names, numbers) passes through
 static std::wstring T(const std::wstring& s) {
     if (cfg[LANG])
-        for (auto& p : dict) if (s == p[0]) return Short(p[1]);
-    return Short(s);
+        for (auto& p : dict) if (s == p[0]) return p[cfg[LANG]];
+    return s;
 }
-static std::wstring L2(const wchar_t* tr, const wchar_t* en) { return cfg[LANG] ? Short(en) : tr; }
 typedef std::vector<std::wstring> Names;
 static Names games, blocked;
 static std::wstring gameName;
 static void LoadList(const wchar_t* key, Names& out) {
-    wchar_t buf[1024]; GetPrivateProfileStringW(L"lists", key, L"", buf, 1024, iniPath.c_str());
-    std::wstring all = buf; size_t a = 0;
-    while (a < all.size() && out.size() < 4) {
+    std::vector<wchar_t> buf(1024);
+    while (GetPrivateProfileStringW(L"lists", key, L"", buf.data(), (DWORD)buf.size(), iniPath.c_str()) >= buf.size() - 1
+           && buf.size() < (1u << 20)) buf.resize(buf.size() * 2);
+    std::wstring all = buf.data(); size_t a = 0;
+    while (a < all.size()) {
         size_t b = all.find(L'|', a); if (b == std::wstring::npos) b = all.size();
         if (b > a) out.push_back(all.substr(a, b - a));
         a = b + 1;
     }
-}
-static void SaveList(const wchar_t* key, const Names& v) {
-    std::wstring all; for (auto& n : v) all += n + L"|";
-    WritePrivateProfileStringW(L"lists", key, all.c_str(), iniPath.c_str());
 }
 static bool Has(const Names& v, const std::wstring& n) {
     for (auto& x : v) if (!_wcsicmp(x.c_str(), n.c_str())) return true;
@@ -213,27 +106,130 @@ static std::wstring ExeName(HWND h) {
     std::wstring s = path;
     return s.substr(s.find_last_of(L'\\') + 1);
 }
-static std::wstring RunningGame() {
-    std::wstring found;
-    static const Names known = {L"RobloxPlayerBeta.exe", L"FortniteClient-Win64-Shipping.exe", L"VALORANT-Win64-Shipping.exe",
-        L"cs2.exe", L"GTA5.exe", L"r5apex.exe", L"League of Legends.exe", L"Minecraft.Windows.exe"};
+static const Names known = {L"RobloxPlayerBeta.exe", L"FortniteClient-Win64-Shipping.exe", L"VALORANT-Win64-Shipping.exe",
+    L"cs2.exe", L"GTA5.exe", L"r5apex.exe", L"League of Legends.exe", L"Minecraft.Windows.exe"};
+static bool Listed(const std::wstring& n) { return Has(games, n) || (Has(known, n) && !Has(blocked, n)); }
+
+// The held game: we keep its handle and only ask whether it has exited, no process scans while idle
+static HANDLE gameProc = nullptr;
+static DWORD gamePid = 0;
+static bool held = false;
+static std::wstring candidate;
+static ULONGLONG candidateSince = 0;
+
+static void Release() {
+    if (gameProc) { CloseHandle(gameProc); gameProc = nullptr; }
+    held = false; gamePid = 0;
+}
+static void Hold(DWORD pid, const std::wstring& name) {
+    if (held && pid == gamePid) return;
+    Release();
+    gameName = name; gamePid = pid; held = true;
+    gameProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+}
+// One-off snapshot: at startup, after a list change and after the held game exits
+static void Scan() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return found;
+    if (snap == INVALID_HANDLE_VALUE) return;
     PROCESSENTRY32W e = {sizeof(e)};
-    for (BOOL more = Process32FirstW(snap, &e); more && found.empty(); more = Process32NextW(snap, &e))
-        if (Has(games, e.szExeFile) || (Has(known, e.szExeFile) && !Has(blocked, e.szExeFile)) ||
-            (!gameName.empty() && !_wcsicmp(gameName.c_str(), e.szExeFile) && !Ignored(gameName))) found = e.szExeFile;
+    for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e))
+        if (Listed(e.szExeFile) || (!gameName.empty() && !_wcsicmp(gameName.c_str(), e.szExeFile) && !Ignored(gameName))) {
+            Hold(e.th32ProcessID, e.szExeFile); break;
+        }
+    CloseHandle(snap);
+}
+// Looks at the window in front; called when it changes (WinEvent) or moves to another size
+static void Evaluate() {
+    HWND f = GetForegroundWindow();
+    if (!f || f == wnd || f == GetShellWindow()) return;
+    std::wstring name = ExeName(f);
+    DWORD pid = 0; GetWindowThreadProcessId(f, &pid);
+    if (name.empty()) { candidate.clear(); return; }
+    if (Listed(name)) { Hold(pid, name); return; }
+    wchar_t cls[64] = L"", title[128] = L""; GetClassNameW(f, cls, 64); GetWindowTextW(f, title, 128);
+    bool minecraft = !_wcsicmp(name.c_str(), L"javaw.exe") && wcsstr(title, L"Minecraft");
+    QUERY_USER_NOTIFICATION_STATE q;
+    bool full = SUCCEEDED(SHQueryUserNotificationState(&q)) && q == QUNS_RUNNING_D3D_FULL_SCREEN;
+    if (!full && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman")) {
+        RECT r; MONITORINFO mi = {sizeof(mi)};
+        GetWindowRect(f, &r); GetMonitorInfoW(MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST), &mi);
+        full = !(GetWindowLongW(f, GWL_STYLE) & WS_THICKFRAME) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top
+               && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+    }
+    if ((full || minecraft) && !Ignored(name)) {
+        ULONGLONG now = GetTickCount64();
+        if (candidate != name) { candidate = name; candidateSince = now; }
+        // overlays disappear quickly: require 5 seconds in front, checked by a one-shot timer
+        if (minecraft || now - candidateSince >= 5000) Hold(pid, name);
+        else SetTimer(wnd, TIMER_CONFIRM, (UINT)(5100 - (now - candidateSince)), nullptr);
+    } else candidate.clear();
+}
+static bool Alive() {
+    if (gameProc) return WaitForSingleObject(gameProc, 0) == WAIT_TIMEOUT;
+    // only for processes that refuse a handle: look again every 10 seconds
+    static ULONGLONG checked = 0; ULONGLONG now = GetTickCount64();
+    if (now - checked < 10000) return true;
+    checked = now;
+    bool found = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true;
+    PROCESSENTRY32W e = {sizeof(e)};
+    for (BOOL more = Process32FirstW(snap, &e); more && !found; more = Process32NextW(snap, &e)) found = e.th32ProcessID == gamePid;
     CloseHandle(snap);
     return found;
+}
+static bool CheckGame() {
+    if (held && !Alive()) { Release(); Scan(); }
+    return held;
+}
+// A full screen switch does not raise a foreground event; comparing one rectangle catches it
+static void WatchFront() {
+    static HWND last = nullptr; static RECT lastRect = {}; static LONG lastStyle = 0;
+    HWND f = GetForegroundWindow(); RECT r = {};
+    if (!f || f == wnd) return;
+    GetWindowRect(f, &r); LONG style = GetWindowLongW(f, GWL_STYLE);
+    if (f == last && style == lastStyle && EqualRect(&r, &lastRect)) return;
+    last = f; lastRect = r; lastStyle = style;
+    Evaluate();
+}
+static void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (!cfg[GAME]) return;
+    Evaluate();
+    bool now = CheckGame();
+    if (now != inGame) { inGame = now; InvalidateRect(wnd, nullptr, FALSE); }
+}
+// After a list edit or when game mode is switched on
+static void Redetect() {
+    Release(); gameName.clear(); candidate.clear();
+    if (cfg[GAME]) { Scan(); Evaluate(); }
+    inGame = cfg[GAME] && held;
 }
 
 static void LoadCfg() {
     for (int i = 0; i < COUNT; i++)
         cfg[i] = GetPrivateProfileIntW(L"s", keys[i], cfg[i], iniPath.c_str());
 }
-static void SaveCfg() {
-    for (int i = 0; i < COUNT; i++)
-        WritePrivateProfileStringW(L"s", keys[i], std::to_wstring(cfg[i]).c_str(), iniPath.c_str());
+static bool dirty = false;
+static void SaveCfg() { dirty = true; if (wnd) SetTimer(wnd, TIMER_SAVE, 1500, nullptr); }
+// The whole file in one write (UTF-16, so any file name survives), then swapped into place
+static void FlushCfg() {
+    if (!dirty) return;
+    std::wstring x = L"\xFEFF[s]\r\n";
+    for (int i = 0; i < COUNT; i++) x += std::wstring(keys[i]) + L"=" + std::to_wstring(cfg[i]) + L"\r\n";
+    x += L"ver=2\r\n[lists]\r\n";
+    for (int part = 0; part < 2; part++) {
+        x += part ? L"black=" : L"games=";
+        for (auto& n : part ? blocked : games) x += n + L"|";
+        x += L"\r\n";
+    }
+    std::wstring tmp = iniPath + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0, size = (DWORD)(x.size() * 2);
+    bool ok = WriteFile(f, x.c_str(), size, &n, nullptr) && n == size;
+    CloseHandle(f);
+    if (ok && MoveFileExW(tmp.c_str(), iniPath.c_str(), MOVEFILE_REPLACE_EXISTING)) dirty = false;
+    else DeleteFileW(tmp.c_str());
 }
 static bool Privilege(const wchar_t* name) {
     HANDLE token; TOKEN_PRIVILEGES tp = {1};
@@ -260,34 +256,6 @@ static void FlushVolumes() {
 }
 static ULONGLONG AvailPhys() {
     MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m); return m.ullAvailPhys;
-}
-// A full screen game counts as running for 2 minutes after it was last in front (alt-tab, tray clicks)
-static bool DetectGame() {
-    static std::wstring held, candidate;
-    static ULONGLONG scanned = 0, since = 0;
-    ULONGLONG now = GetTickCount64();
-    HWND f = GetForegroundWindow();
-    if (f && f != wnd && f != GetShellWindow()) {
-        std::wstring name = ExeName(f);
-        wchar_t cls[64] = L"", title[128] = L""; GetClassNameW(f, cls, 64); GetWindowTextW(f, title, 128);
-        bool minecraft = !_wcsicmp(name.c_str(), L"javaw.exe") && wcsstr(title, L"Minecraft");
-        QUERY_USER_NOTIFICATION_STATE q;
-        bool full = SUCCEEDED(SHQueryUserNotificationState(&q)) && q == QUNS_RUNNING_D3D_FULL_SCREEN;
-        if (!full && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman")) {
-            RECT r; MONITORINFO mi = {sizeof(mi)};
-            GetWindowRect(f, &r); GetMonitorInfoW(MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST), &mi);
-            full = !(GetWindowLongW(f, GWL_STYLE) & WS_THICKFRAME) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top
-                   && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
-        }
-        if ((full || minecraft) && !name.empty() && !Ignored(name)) {
-            if (candidate != name) { candidate = name; since = now; }
-            // overlays disappear quickly: require 5 seconds in front
-            if (minecraft || now - since >= 5000) { gameName = name; scanned = 0; }
-        } else candidate.clear();
-    }
-    if (now - scanned >= 3000) { held = RunningGame(); scanned = now; }
-    if (!held.empty()) gameName = held;
-    return !held.empty();
 }
 // Adds every program that is playing on any active output; returns true if anything is
 static bool AudioApps(std::vector<std::wstring>& keep) {
@@ -409,7 +377,8 @@ static DWORD WINAPI CleanThread(LPVOID param) {
 static bool autoClean = false;
 static void Clean(bool automatic = false) {
     if (InterlockedExchange(&busy, 1)) return;
-    inGame = cfg[GAME] && DetectGame();
+    if (cfg[GAME]) Evaluate();
+    inGame = cfg[GAME] && CheckGame();
     int mask = 0;
     for (int i = WSET; i <= COMBINE; i++) mask |= cfg[i] << i;
     // Automatic and in-game cleaning is gentle; the button outside games cleans everything allowed
@@ -445,36 +414,45 @@ static void ApplyTimer() {
     if (cfg[TIMER_ON]) timerActive = NtSetTimer(cfg[TIMER_US] * 10, TRUE, &cur) >= 0;
 }
 
+// The last few percentages keep their icon, so a value swinging 45/46 draws nothing
+static struct { int pct; HICON icon; } icons[8];
+static HFONT iconFont;
 static HICON NumberIcon(int pct) {
+    static int next = 0;
+    for (auto& c : icons) if (c.icon && c.pct == pct) return c.icon;
     int sz = GetSystemMetrics(SM_CXSMICON);
     HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
     HBITMAP color = CreateCompatibleBitmap(screen, sz, sz), mask = CreateBitmap(sz, sz, 1, 1, nullptr);
     HGDIOBJ oldBmp = SelectObject(dc, color);
     RECT r = {0, 0, sz, sz};
-    HBRUSH b = CreateSolidBrush(Level(pct));
-    FillRect(dc, &r, b); DeleteObject(b);
-    HFONT f = CreateFontW(-sz * 3 / 4, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, f);
+    SetDCBrushColor(dc, Level(pct));
+    FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+    if (!iconFont) iconFont = CreateFontW(-sz * 3 / 4, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, iconFont);
     SetBkMode(dc, TRANSPARENT); SetTextColor(dc, BG);
     DrawTextW(dc, std::to_wstring(std::min(pct, 99)).c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, oldFont); SelectObject(dc, oldBmp);
-    HDC mdc = CreateCompatibleDC(screen); HGDIOBJ om = SelectObject(mdc, mask);
-    PatBlt(mdc, 0, 0, sz, sz, BLACKNESS); SelectObject(mdc, om);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, mask); PatBlt(dc, 0, 0, sz, sz, BLACKNESS);
+    SelectObject(dc, oldBmp);
     ICONINFO ii = {TRUE, 0, 0, mask, color};
     HICON icon = CreateIconIndirect(&ii);
-    DeleteObject(f); DeleteObject(color); DeleteObject(mask);
-    DeleteDC(mdc); DeleteDC(dc); ReleaseDC(nullptr, screen);
+    DeleteObject(color); DeleteObject(mask); DeleteDC(dc); ReleaseDC(nullptr, screen);
+    if (icons[next].icon && icons[next].icon == nid.hIcon) next = (next + 1) % 8;
+    if (icons[next].icon) DestroyIcon(icons[next].icon);
+    icons[next] = {pct, icon}; next = (next + 1) % 8;
     return icon;
+}
+static void DropIcons() {
+    for (auto& c : icons) { if (c.icon) DestroyIcon(c.icon); c = {0, nullptr}; }
+    if (iconFont) { DeleteObject(iconFont); iconFont = nullptr; }
 }
 static void UpdateTray(DWORD action) {
     int pct = Load();
     if (action == NIM_MODIFY && (pct == iconKey || (inGame && !IsWindowVisible(wnd)))) return;
     iconKey = pct;
-    HICON old = nid.hIcon;
     nid.hIcon = NumberIcon(pct);
     wsprintfW(nid.szTip, L"Memory Killer: %%%d", pct);
     if (!Shell_NotifyIconW(action, &nid) && action == NIM_MODIFY) Shell_NotifyIconW(NIM_ADD, &nid);
-    if (old) DestroyIcon(old);
 }
 
 static void Box(HDC dc, int x, int y, int w, int h, COLORREF c, int round = 8) {
@@ -488,17 +466,40 @@ static void Box(HDC dc, int x, int y, int w, int h, COLORREF c, int round = 8) {
     p.AddArc(X + W - d, Y + H - d, d, d, 0, 90); p.AddArc(X, Y + H - d, d, d, 90, 90);
     p.CloseFigure(); g.FillPath(&b, &p);
 }
+// Draws at the normal size if it fits; otherwise smaller, then on two lines, and only then with "..."
 static void Text(HDC dc, const std::wstring& s, int x, int y, int w, int h, HFONT f, COLORREF c, UINT fmt = DT_LEFT) {
     RECT r = {S(x), S(y), S(x + w), S(y + h)};
+    std::wstring t = T(s);
+    int len = (int)t.size(), rw = r.right - r.left, rh = r.bottom - r.top;
     SelectObject(dc, f); SetTextColor(dc, c);
-    DrawTextW(dc, T(s).c_str(), -1, &r, fmt | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), len, &sz);
+    if (sz.cx <= rw) { DrawTextW(dc, t.c_str(), len, &r, fmt | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); return; }
+    LOGFONTW lf; GetObjectW(f, sizeof(lf), &lf);
+    int full = -lf.lfHeight;
+    HFONT small = nullptr;
+    for (int px = full - 1; px >= S(10); px--) {
+        if (small) { SelectObject(dc, f); DeleteObject(small); }
+        lf.lfHeight = -px; small = CreateFontIndirectW(&lf); SelectObject(dc, small);
+        GetTextExtentPoint32W(dc, t.c_str(), len, &sz);
+        if (sz.cx <= rw) { DrawTextW(dc, t.c_str(), len, &r, fmt | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); break; }
+        RECT m = {r.left, r.top, r.right, r.top};
+        DrawTextW(dc, t.c_str(), len, &m, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+        if (m.bottom - m.top <= rh && m.right <= r.right) {
+            RECT two = r; two.top += (rh - (m.bottom - m.top)) / 2;
+            DrawTextW(dc, t.c_str(), len, &two, fmt | DT_WORDBREAK | DT_NOPREFIX); break;
+        }
+        if (px - 1 < S(10)) DrawTextW(dc, t.c_str(), len, &r, fmt | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    if (small) { SelectObject(dc, f); DeleteObject(small); }
 }
 static std::wstring GB(ULONGLONG bytes) {
     wchar_t b[32]; swprintf(b, 32, L"%.2f GB", bytes / 1073741824.0); return b;
 }
 static void Row(HDC dc, int y, const wchar_t* label, const std::wstring& value) {
-    Text(dc, label, 24, y, 180, 24, fText, DIM);
-    Text(dc, value, 140, y, 196, 24, fText, TXT, DT_RIGHT);
+    SIZE sz; SelectObject(dc, fText); GetTextExtentPoint32W(dc, value.c_str(), (int)value.size(), &sz);
+    int v = MulDiv(sz.cx, 96, dpi) + 2;
+    Text(dc, label, 24, y, 304 - v, 24, fText, DIM);
+    Text(dc, value, 336 - v, y, v, 24, fText, TXT, DT_RIGHT);
 }
 
 struct Item { const wchar_t* label; int toggle, value, step, lo, hi; const wchar_t *unit, *what; int verdict; const wchar_t *game, *perf; };
@@ -509,7 +510,7 @@ static const Item pageClean[] = {
      L"Yalnızca önbellek dolunca takılan oyunlarda işe yarar.", L"Silinen dosyalar diskten tekrar okunur, ilk yükleme yavaşlayabilir."},
     {L"Sistem önbelleği", SYSCACHE, -1, 0, 0, 0, L"", L"Dosya ve kayıt defteri önbelleklerini boşaltır, bekleyen yazmaları diske aktarır.", 0,
      L"Oyunda gerek yok. Oyun modu bunu oyunda atlar.", L"Kısa süreli disk kullanımı yaratır."},
-    {L"Dolunca temizle", AUTO_PCT_ON, PCT, 5, 50, 95, L"%", L"RAM kullanımı bu yüzdeye ulaşınca temizler, en sık dakikada bir.", 2,
+    {L"Dolunca temizle", AUTO_PCT_ON, PCT, 5, 30, 95, L"%", L"RAM kullanımı bu yüzdeye ulaşınca temizler, en sık dakikada bir.", 2,
      L"Uygun, Oyun modu açık kaldığı sürece.", L"Ses çalan uygulamalara ve öndeki pencereye dokunmaz."},
     {L"Süreyle temizle", AUTO_TIME_ON, MINUTES, 5, 5, 240, L"dk", L"Belirlediğin dakikada bir temizler.", 1,
      L"Gerekli değil, kapalı kalabilir.", L"RAM boşken de temizlik yapar, faydası azdır."},
@@ -523,7 +524,7 @@ static const Item pageIslc[] = {
     {L"Önbellek sınırı", -1, ISLC_STANDBY, 256, 256, 16384, L"MB", L"Standby önbelleği bu boyuta ulaşmadan temizlik yapılmaz.", 2,
      L"1024 MB iyi bir başlangıçtır.", L"Düşük değer daha sık temizlik demektir."},
     {L"Boş RAM sınırı", -1, ISLC_FREE, 256, 256, 16384, L"MB", L"Boş RAM bunun altına inmeden temizlik yapılmaz.", 2,
-     L"Profil sekmesi RAM'ine göre ayarlar.", L"Yüksek değer daha sık temizlik demektir."},
+     L"Aşağıdaki öneriyi uygulayarak RAM'ine göre ayarlayabilirsin.", L"Yüksek değer daha sık temizlik demektir."},
     {L"Hızlı zamanlayıcı", TIMER_ON, -1, 0, 0, 0, L"", L"Windows zamanlayıcısını daha sık çalıştırır.", 1,
      L"Bazı oyunlarda kare zamanlaması düzelebilir. FPS artışı garanti değil.", L"Güç tüketimi artar. Windows 11'de ek kayıt defteri ayarı gerekebilir."},
     {L"Zamanlayıcı hızı", -1, TIMER_US, 100, 500, 15600, L"µs", L"Zamanlayıcı aralığı. 500 µs, 0.5 ms demektir.", 1,
@@ -536,14 +537,14 @@ static void Link() {
     cfg[MODLIST] = 0;
     cfg[COMBINE] = cfg[WSET];
 }
-static int Para(HDC dc, const wchar_t* src, int y, COLORREF c, HFONT f = nullptr) {
+static int Para(HDC dc, const wchar_t* src, int y, COLORREF c, HFONT f, bool draw) {
     std::wstring tr = T(src); const wchar_t* s = tr.c_str();
-    RECT r = {S(36), S(y), S(324), S(y)};
-    SelectObject(dc, f ? f : fSmall); SetTextColor(dc, c);
-    DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_CALCRECT);
-    r.right = S(324);
-    DrawTextW(dc, s, -1, &r, DT_WORDBREAK);
-    return MulDiv(r.bottom, 96, dpi) + 8;
+    RECT r = {S(30), S(y), S(330), S(y)};
+    SelectObject(dc, f); SetTextColor(dc, c);
+    DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+    r.right = S(330);
+    if (draw) DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+    return MulDiv(r.bottom, 96, dpi) + 6;
 }
 // RAM profiles: safe values for gaming. Program memory, system cache and ISLC stay off.
 static const int ramSizes[6] = {4, 8, 12, 16, 24, 32};
@@ -568,7 +569,6 @@ static void ApplyProfile(int p) {
     cfg[PCT] = autoPct[p]; cfg[ISLC_STANDBY] = 1024; cfg[ISLC_FREE] = freeMB[p];
     Link();
 }
-static HFONT fBody;
 static int RowY(int i) { return 50 + i * 38 + 22 * (1 + i / 3); }
 // Recommended setting for this PC's RAM; returns empty when there is no single right answer
 static std::wstring Advice(const Item& it, bool apply) {
@@ -585,41 +585,75 @@ static std::wstring Advice(const Item& it, bool apply) {
         if (value >= 0 && it.value >= 0) cfg[it.value] = value;
     }
     std::wstring r;
-    if (on >= 0) r = on ? L2(L"Açık", L"On") : L2(L"Kapalı", L"Off");
+    if (on >= 0) r = T(on ? L"Açık" : L"Kapalı");
     if (value >= 0) r += (r.empty() ? L"" : L", ") + std::to_wstring(value) + L" " + T(it.unit);
     return r;
+}
+// The explanation above the advice box; returns where it ends
+static int InfoBody(HDC dc, const Item& it, HFONT head, HFONT body, bool draw) {
+    const wchar_t* v[] = {L"Oyun için: uygun değil", L"Oyun için: duruma göre", L"Oyun için: uygun"};
+    const int level[] = {90, 50, 0};
+    int y = Para(dc, it.label, 12, ACC, head, draw);
+    y = Para(dc, it.what, y, TXT, body, draw) + 2;
+    y = Para(dc, v[it.verdict], y, Level(level[it.verdict]), head, draw);
+    y = Para(dc, it.game, y, TXT, body, draw);
+    if (draw) Box(dc, 30, y, 300, 2, DIM);
+    y = Para(dc, L"Performans etkisi", y + 8, DIM, head, draw);
+    return Para(dc, it.perf, y, TXT, body, draw);
 }
 static void Info(HDC dc) {
     const Item& it = Page()[info];
     Box(dc, 0, 0, 360, 450, CARD, 1);
-    int y = Para(dc, it.label, 14, ACC, fText);
-    y = Para(dc, it.what, y, TXT, fBody) + 2;
-    const wchar_t* v[] = {L"Oyun için: uygun değil", L"Oyun için: duruma göre", L"Oyun için: uygun"};
-    const int level[] = {90, 50, 0};
-    y = Para(dc, v[it.verdict], y, Level(level[it.verdict]), fText);
-    y = Para(dc, it.game, y, TXT, fBody);
-    Box(dc, 36, y, 288, 2, DIM);
-    y = Para(dc, L"Performans etkisi", y + 10, DIM, fText);
-    Para(dc, it.perf, y, TXT, fBody);
+    // longer languages get a smaller size until everything clears the advice box
+    for (int px = 15; px >= 11; px--) {
+        auto font = [](int size, int weight) {
+            return CreateFontW(-S(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        };
+        HFONT head = font(px, FW_SEMIBOLD), body = font(px, FW_NORMAL);
+        bool fits = InfoBody(dc, it, head, body, false) <= 312 || px == 11;
+        if (fits) InfoBody(dc, it, head, body, true);
+        SelectObject(dc, fSmall); DeleteObject(head); DeleteObject(body);
+        if (fits) break;
+    }
     std::wstring advice = Advice(it, false);
     Box(dc, 24, 310, 312, 100, BG);
-    Text(dc, std::to_wstring(RamGB()) + L2(L" GB RAM için öneri", L" GB RAM: recommended"), 24, 316, 312, 20, fSmall, DIM, DT_CENTER);
-    Text(dc, advice.empty() ? L2(L"İsteğe bağlı", L"Your choice") : advice, 24, 338, 312, 26, fText, TXT, DT_CENTER);
+    Text(dc, std::to_wstring(RamGB()) + L" " + T(L"GB RAM için öneri"), 30, 316, 300, 20, fSmall, DIM, DT_CENTER);
+    Text(dc, advice.empty() ? T(L"İsteğe bağlı") : advice, 30, 338, 300, 26, fText, TXT, DT_CENTER);
     if (!advice.empty()) {
         Box(dc, 80, 370, 200, 32, ACC);
-        Text(dc, L2(L"Öneriyi uygula", L"Apply"), 80, 370, 200, 32, fText, BG, DT_CENTER);
+        Text(dc, L"Öneriyi uygula", 84, 370, 192, 32, fText, BG, DT_CENTER);
     }
     Text(dc, L"Kapatmak için tıkla", 16, 420, 328, 24, fSmall, DIM, DT_CENTER);
 }
 
-static bool Matches(int p) {
-    return cfg[WSET] && cfg[SYSCACHE] && !cfg[MODLIST] && !cfg[AUTO_TIME_ON] && !cfg[ISLC_ON] && !cfg[TIMER_ON]
-        && cfg[STANDBY] && cfg[AUTO_PCT_ON] && cfg[GAME] && cfg[PCT] == autoPct[p]
-        && cfg[ISLC_STANDBY] == 1024 && cfg[ISLC_FREE] == freeMB[p];
-}
 
 static int tabLeft[5], tabWidth[5];
-static bool autoStart = false, skipUac = false;
+static bool autoStart = false;
+static int scroll[2] = {0, 0};
+static const int VISIBLE = 4, ROW = 29;
+static int CardTop(int part) { return 104 + part * 168; }
+static void ClampScroll() {
+    for (int part = 0; part < 2; part++) {
+        int n = (int)(part ? blocked : games).size();
+        scroll[part] = std::max(0, std::min(scroll[part], n - VISIBLE));
+    }
+}
+// Live graph, drawn only while this window is the one in front
+static void Graph(HDC dc, COLORREF c) {
+    Box(dc, 24, 272, 312, 48, CARD);
+    if (GetForegroundWindow() != wnd || samples < 2) return;
+    POINT p[82];
+    for (int i = 0; i < samples; i++)
+        p[i] = {S(30) + MulDiv(80 - samples + i, S(300), 79), S(316) - MulDiv(history[i], S(40), 100)};
+    p[samples] = {p[samples - 1].x, S(317)}; p[samples + 1] = {p[0].x, S(317)};
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN)), oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, RGB((GetRValue(c) + 3 * GetRValue(CARD)) / 4, (GetGValue(c) + 3 * GetGValue(CARD)) / 4,
+                            (GetBValue(c) + 3 * GetBValue(CARD)) / 4));
+    Polygon(dc, p, samples + 2);
+    HPEN pen = CreatePen(PS_SOLID, S(2), c);
+    SelectObject(dc, pen); Polyline(dc, p, samples);
+    SelectObject(dc, oldPen); SelectObject(dc, oldBrush); DeleteObject(pen);
+}
 static void Paint(HDC dc) {
     Box(dc, -10, -10, 380, 640, BG);
     const wchar_t* tabs[] = {L"Durum", L"Temizlik", L"Akıcılık", L"Oyun", L"Ayarlar"};
@@ -627,7 +661,19 @@ static void Paint(HDC dc) {
     HFONT tabFont = fText;
     SelectObject(dc, fText);
     for (int i = 0; i < 5; i++) { std::wstring t = T(tabs[i]); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz); total += MulDiv(sz.cx, 96, dpi) + 2; }
+    static HFONT fTiny = nullptr; static int tinyDpi = 0;
     if (total > 292) tabFont = fSmall;
+    total = 0;
+    SelectObject(dc, tabFont);
+    for (int i = 0; i < 5; i++) { std::wstring t = T(tabs[i]); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz); total += MulDiv(sz.cx, 96, dpi) + 2; }
+    if (total > 304) {
+        if (tinyDpi != dpi) {
+            if (fTiny) DeleteObject(fTiny);
+            fTiny = CreateFontW(-S(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+            tinyDpi = dpi;
+        }
+        tabFont = fTiny;
+    }
     total = 0;
     SelectObject(dc, tabFont);
     for (int i = 0; i < 5; i++) {
@@ -662,12 +708,13 @@ static void Paint(HDC dc) {
             Text(dc, g, x + 18, 428, w, 20, fSmall, TXT);
         }
         ULONGLONG sb = 0, fr = 0; bool ok = Lists(sb, fr);
-        Row(dc, 204, L"Kullanılan", GB(m.ullTotalPhys - m.ullAvailPhys) + L" / " + GB(m.ullTotalPhys));
-        Row(dc, 236, L"Standby listesi", ok ? std::to_wstring(sb) + L" MB" : L"okunamadı");
-        Row(dc, 268, L"Boş bellek", ok ? std::to_wstring(fr) + L" MB" : L"okunamadı");
+        Row(dc, 188, L"Kullanılan", GB(m.ullTotalPhys - m.ullAvailPhys) + L" / " + GB(m.ullTotalPhys));
+        Row(dc, 214, L"Standby listesi", ok ? std::to_wstring(sb) + L" MB" : L"okunamadı");
+        Row(dc, 240, L"Boş bellek", ok ? std::to_wstring(fr) + L" MB" : L"okunamadı");
+        Graph(dc, c);
         Box(dc, 24, 328, 312, 44, c);
-        Text(dc, L"Belleği temizle", 24, 328, 312, 44, fText, BG, DT_CENTER);
-        Text(dc, status, 24, 388, 312, 20, fSmall, DIM, DT_CENTER);
+        Text(dc, L"Belleği temizle", 30, 328, 300, 44, fText, BG, DT_CENTER);
+        Text(dc, status, 24, 380, 312, 38, fSmall, DIM, DT_CENTER);
         return;
     }
     if (tab == 3) {
@@ -675,51 +722,59 @@ static void Paint(HDC dc) {
         Box(dc, 40, 68, 12, 12, inGame ? Level(0) : Level(100), 12);
         Text(dc, inGame ? gameName : T(L"Oyun yok"), 62, 52, 262, 44, fText, TXT);
         for (int part = 0; part < 2; part++) {
-            int top = 104 + part * 168; const Names& v = part ? blocked : games;
+            int top = CardTop(part), n = (int)(part ? blocked : games).size();
+            const Names& v = part ? blocked : games;
             Box(dc, 24, top, 312, 160, CARD);
-            Text(dc, part ? L2(L"Kara liste", L"Blacklist") : L2(L"Oyunlarım", L"My games"), 40, top + 8, 180, 26, fText, DIM);
+            std::wstring title = T(part ? L"Kara liste" : L"Oyunlarım");
+            if (n > VISIBLE) title += L" (" + std::to_wstring(n) + L")";
+            Text(dc, title, 40, top + 8, 186, 26, fText, DIM);
             Box(dc, 236, top + 8, 88, 26, ACC);
-            Text(dc, L"+ " + L2(L"Ekle", L"Add"), 236, top + 8, 88, 26, fSmall, BG, DT_CENTER);
+            Text(dc, L"+ " + T(L"Ekle"), 240, top + 8, 80, 26, fSmall, BG, DT_CENTER);
             if (v.empty()) Text(dc, L"—", 24, top + 40, 312, 110, fText, DIM, DT_CENTER);
-            for (size_t i = 0; i < v.size(); i++) {
-                int y = top + 40 + (int)i * 29;
-                Box(dc, 36, y, 288, 25, BG);
-                Text(dc, v[i], 48, y, 244, 25, fSmall, TXT);
+            for (int i = scroll[part]; i < n && i < scroll[part] + VISIBLE; i++) {
+                int y = top + 40 + (i - scroll[part]) * ROW;
+                Box(dc, 34, y, 288, 25, BG);
+                Text(dc, v[i], 46, y, 222, 25, fSmall, TXT);
+                Text(dc, L"✎", 272, y, 24, 25, fSmall, DIM, DT_CENTER);
                 Text(dc, L"×", 296, y, 24, 25, fText, DIM, DT_CENTER);
+            }
+            if (n > VISIBLE) {
+                int track = VISIBLE * ROW - 4, size = std::max(16, track * VISIBLE / n);
+                Box(dc, 327, top + 40, 5, track, BG, 5);
+                Box(dc, 327, top + 40 + (track - size) * scroll[part] / (n - VISIBLE), 5, size, DIM, 5);
             }
         }
         return;
     }
     if (tab == 4) {
-        const std::wstring names[] = {L2(L"Windows ile başlat", L"Start with Windows"), L2(L"Küçültülmüş başlat", L"Start minimized"),
-                                      L2(L"UAC uyarısını geç", L"Skip UAC prompt")};
-        const bool on[] = {autoStart, cfg[MINIMIZED] != 0, skipUac};
+        const wchar_t* names[] = {L"Windows ile başlat", L"Küçültülmüş başlat", L"UAC uyarısını geç"};
+        const bool on[] = {autoStart, cfg[MINIMIZED] != 0, cfg[SKIP_UAC] != 0};
         for (int i = 0; i < 3; i++) {
             int y = 52 + i * 40;
             Box(dc, 24, y, 312, 34, CARD);
             Box(dc, 34, y + 9, 30, 16, on[i] ? ACC : BG, 16);
             Box(dc, on[i] ? 50 : 36, y + 11, 12, 12, TXT, 12);
-            Text(dc, names[i], 72, y, 256, 34, fSmall, TXT);
+            Text(dc, names[i], 72, y, 258, 34, fSmall, TXT);
         }
         Box(dc, 24, 172, 312, 34, CARD);
-        Text(dc, L2(L"Dil", L"Language"), 36, 172, 120, 34, fSmall, TXT);
+        Text(dc, L"Dil", 36, 172, 120, 34, fSmall, TXT);
         Text(dc, std::wstring(langNames[cfg[LANG]]) + L"  ›", 156, 172, 168, 34, fSmall, ACC, DT_RIGHT);
         Box(dc, 24, 212, 312, 34, CARD);
-        Text(dc, L2(L"Sistem testi çalıştır", L"Run self-test"), 24, 212, 312, 34, fText, ACC, DT_CENTER);
+        Text(dc, L"Sistem testi çalıştır", 30, 212, 300, 34, fText, ACC, DT_CENTER);
         return;
     }
     if (info >= 0) { Info(dc); return; }
     const wchar_t* heads[2][3] = {{L"Ne temizlensin", L"Ne zaman temizlensin", L"Oyun"}, {L"Önbellek temizliği", L"Zamanlayıcı", L""}};
     for (int i = 0; i < Rows(); i++) {
         const Item& it = Page()[i]; int y = RowY(i);
-        if (i % 3 == 0) Text(dc, heads[tab - 1][i / 3], 26, y - 21, 300, 18, fSmall, ACC);
+        if (i % 3 == 0) Text(dc, heads[tab - 1][i / 3], 26, y - 21, 310, 18, fSmall, ACC);
         Box(dc, 24, y, 312, 34, CARD);
         if (it.toggle >= 0) {
             bool on = cfg[it.toggle];
             Box(dc, 34, y + 9, 30, 16, on ? ACC : BG, 16);
             Box(dc, on ? 50 : 36, y + 11, 12, 12, TXT, 12);
         }
-        Text(dc, it.label, 72, y, 124, 34, fSmall, TXT);
+        Text(dc, it.label, 72, y, it.value >= 0 ? 123 : 232, 34, fSmall, TXT);
         if (it.value >= 0) {
             Box(dc, 198, y + 5, 102, 24, BG);
             Text(dc, L"−", 198, y + 5, 22, 24, fText, DIM, DT_CENTER);
@@ -738,47 +793,173 @@ static void Fonts() {
         return CreateFontW(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     };
     fSmall = font(13, FW_NORMAL); fText = font(15, FW_SEMIBOLD); fBig = font(44, FW_LIGHT);
-    if (fBody) DeleteObject(fBody);
-    fBody = font(15, FW_NORMAL);
 }
 static void ApplyHotkey() {
     UnregisterHotKey(wnd, 1);
     if (cfg[HOTKEY_ON] && !RegisterHotKey(wnd, 1, MOD_CONTROL | 0x4000 /* no repeat */, VK_F1)) status = L"Ctrl+F1 başka programda kullanılıyor";
 }
+// Owner drawn popup menus in the app's colours
+struct Entry { int id; std::wstring text; bool checked; };
+static void MeasureEntry(HWND h, MEASUREITEMSTRUCT* m) {
+    const Entry& e = *(const Entry*)m->itemData;
+    HDC dc = GetDC(h); HGDIOBJ old = SelectObject(dc, fSmall); SIZE sz;
+    GetTextExtentPoint32W(dc, e.text.c_str(), (int)e.text.size(), &sz);
+    SelectObject(dc, old); ReleaseDC(h, dc);
+    m->itemWidth = e.id ? std::max((int)sz.cx + S(36), S(140)) : S(140);
+    m->itemHeight = e.id ? S(28) : S(9);
+}
+static void DrawEntry(const DRAWITEMSTRUCT* d) {
+    const Entry& e = *(const Entry*)d->itemData;
+    HDC dc = d->hDC; RECT r = d->rcItem;
+    bool hot = e.id && (d->itemState & ODS_SELECTED);
+    SetDCBrushColor(dc, hot ? ACC : CARD); FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+    if (!e.id) {
+        RECT line = {r.left + S(8), (r.top + r.bottom) / 2, r.right - S(8), (r.top + r.bottom) / 2 + 1};
+        SetDCBrushColor(dc, DIM); FillRect(dc, &line, (HBRUSH)GetStockObject(DC_BRUSH)); return;
+    }
+    HGDIOBJ old = SelectObject(dc, fSmall);
+    SetBkMode(dc, TRANSPARENT); SetTextColor(dc, hot ? BG : e.checked ? ACC : TXT);
+    if (e.checked) { RECT c = {r.left, r.top, r.left + S(24), r.bottom}; DrawTextW(dc, L"✓", -1, &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
+    r.left += S(24);
+    DrawTextW(dc, e.text.c_str(), -1, &r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+static int DarkMenu(HWND owner, const std::vector<Entry>& entries) {
+    static HBRUSH back = CreateSolidBrush(CARD);
+    HMENU menu = CreatePopupMenu();
+    for (auto& e : entries)
+        AppendMenuW(menu, MF_OWNERDRAW | (e.id ? 0 : MF_DISABLED), e.id, (LPCWSTR)&e);
+    MENUINFO mi = {sizeof(mi)}; mi.fMask = MIM_BACKGROUND; mi.hbrBack = back; SetMenuInfo(menu, &mi);
+    POINT p; GetCursorPos(&p);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, owner, nullptr);
+    DestroyMenu(menu);
+    return cmd;
+}
+
+static std::wstring PickExe() {
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW o = {sizeof(o)}; o.hwndOwner = wnd; o.lpstrFile = file; o.nMaxFile = MAX_PATH;
+    o.lpstrFilter = L"EXE\0*.exe\0"; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&o) ? std::wstring(file + o.nFileOffset) : std::wstring();
+}
+static int Find(const Names& v, const std::wstring& n) {
+    for (size_t i = 0; i < v.size(); i++) if (!_wcsicmp(v[i].c_str(), n.c_str())) return (int)i;
+    return -1;
+}
+static void ListsChanged() { ClampScroll(); Redetect(); SaveCfg(); InvalidateRect(wnd, nullptr, FALSE); }
+static void ShowRow(int part, int i) {
+    if (i < scroll[part]) scroll[part] = i;
+    if (i >= scroll[part] + VISIBLE) scroll[part] = i - VISIBLE + 1;
+}
+// Adds name to a list (and takes it off the other one); at = position to overwrite, -1 to append
+static void Put(int part, std::wstring name, int at = -1) {
+    Names& to = part ? blocked : games; Names& other = part ? games : blocked;
+    int i = Find(other, name); if (i >= 0) other.erase(other.begin() + i);
+    int same = Find(to, name);
+    if (at < 0 || at >= (int)to.size()) {
+        if (same < 0) { to.push_back(name); same = (int)to.size() - 1; }
+    } else if (same < 0 || same == at) { to[at] = name; same = at; }
+    else { to.erase(to.begin() + at); if (same > at) same--; }
+    ShowRow(part, same);
+    ListsChanged();
+}
 // Menu of running apps (or a file picker) to add a game or a blacklist entry
-static void AddEntry(bool black) {
+static void AddEntry(int part) {
     Names open;
     EnumWindows([](HWND h, LPARAM l) -> BOOL {
         Names& v = *(Names*)l;
-        if (h != wnd && IsWindowVisible(h) && GetWindowTextLengthW(h) && v.size() < 15) {
+        if (h != wnd && IsWindowVisible(h) && GetWindowTextLengthW(h)) {
             std::wstring n = ExeName(h);
             if (!n.empty() && !Has(v, n) && _wcsicmp(n.c_str(), L"explorer.exe")) v.push_back(n);
         }
         return TRUE;
     }, (LPARAM)&open);
-    HMENU menu = CreatePopupMenu();
-    for (size_t i = 0; i < open.size(); i++) AppendMenuW(menu, MF_STRING, i + 1, open[i].c_str());
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 100, T(L"Dosyadan seç...").c_str());
-    POINT p; GetCursorPos(&p);
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, wnd, nullptr);
-    DestroyMenu(menu);
+    std::vector<Entry> menu;
+    for (size_t i = 0; i < open.size(); i++) menu.push_back({(int)i + 1, open[i], false});
+    if (!open.empty()) menu.push_back({0, L"", false});
+    menu.push_back({1000000, T(L"Dosyadan seç..."), false});
+    int cmd = DarkMenu(wnd, menu);
     std::wstring name;
     if (cmd >= 1 && cmd <= (int)open.size()) name = open[cmd - 1];
-    else if (cmd == 100) {
-        wchar_t file[MAX_PATH] = L"";
-        OPENFILENAMEW o = {sizeof(o)}; o.hwndOwner = wnd; o.lpstrFile = file; o.nMaxFile = MAX_PATH;
-        o.lpstrFilter = L"EXE\0*.exe\0"; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameW(&o)) name = file + o.nFileOffset;
-    }
-    if (name.empty()) return;
-    Names& to = black ? blocked : games; Names& other = black ? games : blocked;
-    for (size_t i = 0; i < other.size(); i++)
-        if (!_wcsicmp(other[i].c_str(), name.c_str())) other.erase(other.begin() + i--);
-    if (!Has(to, name) && to.size() < 4) to.push_back(name);
-    gameName.clear();
-    SaveList(L"games", games); SaveList(L"black", blocked);
+    else if (cmd == 1000000) name = PickExe();
+    if (!name.empty()) Put(part, name);
 }
+
+// Inline rename
+static int editPart = 0, editIndex = 0;
+static WNDPROC editProc;
+static void EndEdit(bool keep) {
+    if (!edit) return;
+    HWND e = edit; edit = nullptr; // destroying it sends a focus message back here
+    wchar_t buf[MAX_PATH] = L""; GetWindowTextW(e, buf, MAX_PATH);
+    DestroyWindow(e);
+    Names& v = editPart ? blocked : games;
+    if (!keep || editIndex >= (int)v.size()) return;
+    std::wstring n = buf;
+    n = n.substr(n.find_last_of(L"\\/") + 1);
+    size_t a = n.find_first_not_of(L" \t"), b = n.find_last_not_of(L" \t");
+    n = a == std::wstring::npos ? L"" : n.substr(a, b - a + 1);
+    if (n == v[editIndex]) return;
+    if (n.empty() || n.find_first_of(L"<>:\"|?*") != std::wstring::npos) {
+        MessageBoxW(wnd, T(L"Geçersiz dosya adı.").c_str(), L"Memory Killer", MB_ICONINFORMATION); return;
+    }
+    if (n.size() < 4 || _wcsicmp(n.c_str() + n.size() - 4, L".exe")) n += L".exe";
+    Put(editPart, n, editIndex);
+}
+static LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_KEYDOWN && (w == VK_RETURN || w == VK_ESCAPE)) { PostMessageW(wnd, WM_ENDEDIT, w == VK_RETURN, (LPARAM)h); return 0; }
+    if (msg == WM_CHAR && (w == VK_RETURN || w == VK_ESCAPE)) return 0;
+    if (msg == WM_KILLFOCUS) PostMessageW(wnd, WM_ENDEDIT, 1, (LPARAM)h);
+    return CallWindowProcW(editProc, h, msg, w, l);
+}
+static void StartEdit(int part, int i) {
+    EndEdit(true);
+    Names& v = part ? blocked : games;
+    if (i >= (int)v.size()) return;
+    ShowRow(part, i);
+    editPart = part; editIndex = i;
+    int y = CardTop(part) + 40 + (i - scroll[part]) * ROW;
+    edit = CreateWindowW(L"EDIT", v[i].c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, S(46), S(y + 4), S(224), S(18),
+                         wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!edit) return;
+    SendMessageW(edit, WM_SETFONT, (WPARAM)fSmall, TRUE);
+    editProc = (WNDPROC)SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
+    SetFocus(edit);
+    int dot = (int)v[i].find_last_of(L'.');
+    SendMessageW(edit, EM_SETSEL, 0, dot);
+}
+// Which list row is at this point; -1 if none
+static int RowAt(int x, int y, int& part) {
+    for (part = 0; part < 2; part++) {
+        int d = y - CardTop(part) - 40;
+        if (x < 34 || x >= 322 || d < 0 || d >= VISIBLE * ROW || d % ROW >= 25) continue;
+        int i = scroll[part] + d / ROW;
+        if (i < (int)(part ? blocked : games).size()) return i;
+    }
+    return -1;
+}
+static void Remove(int part, int i) {
+    Names& v = part ? blocked : games;
+    v.erase(v.begin() + i); ListsChanged();
+}
+static void RowMenu(int x, int y) {
+    int part, i = RowAt(x, y, part);
+    if (i < 0) return;
+    std::vector<Entry> menu = {{1, T(L"Düzenle"), false}, {2, T(L"Dosyayla değiştir..."), false},
+                               {3, T(L"Diğer listeye taşı"), false}, {0, L"", false}, {4, T(L"Sil"), false}};
+    Names& v = part ? blocked : games;
+    std::wstring name = v[i];
+    int cmd = DarkMenu(wnd, menu);
+    if (cmd == 1) StartEdit(part, i);
+    if (cmd == 2) { std::wstring n = PickExe(); if (!n.empty()) Put(part, n, i); }
+    if (cmd == 3) { v.erase(v.begin() + i); Put(1 - part, name); }
+    if (cmd == 4) Remove(part, i);
+}
+static void Scroll(int part, int rows) {
+    EndEdit(true);
+    scroll[part] += rows; ClampScroll(); InvalidateRect(wnd, nullptr, FALSE);
+}
+
 // Runs every function once and writes OK / FAIL for each to test-report.txt
 static void SelfTest();
 static bool Schtasks(const std::wstring& args) {
@@ -819,7 +1000,34 @@ static void SetAutoStart(bool on) {
         }
     }
     if (ok) autoStart = on;
-    else MessageBoxW(wnd, L2(L"Başlangıç görevi değiştirilemedi.", L"Could not change the startup task.").c_str(), L"Memory Killer", MB_ICONWARNING);
+    else MessageBoxW(wnd, T(L"Başlangıç görevi değiştirilemedi.").c_str(), L"Memory Killer", MB_ICONWARNING);
+}
+// The manifest asks for administrator, so a plain shortcut to the exe always shows the UAC prompt.
+// With "Skip UAC" on, the installer's shortcuts start the elevated task instead.
+static void Shortcuts(bool viaTask) {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t exe[MAX_PATH], sys[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring task = std::wstring(sys) + L"\\schtasks.exe", dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L'\\'));
+    for (int folder : {CSIDL_COMMON_DESKTOPDIRECTORY, CSIDL_COMMON_PROGRAMS}) {
+        wchar_t base[MAX_PATH];
+        if (FAILED(SHGetFolderPathW(nullptr, folder, nullptr, 0, base))) continue;
+        std::wstring lnk = std::wstring(base) + L"\\Memory Killer.lnk";
+        if (GetFileAttributesW(lnk.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        IShellLinkW* link = nullptr; IPersistFile* file = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, (void**)&link))
+            && SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void**)&file))) {
+            link->SetPath(viaTask ? task.c_str() : exe);
+            link->SetArguments(viaTask ? L"/run /tn MemoryKillerSkipUac" : L"");
+            link->SetWorkingDirectory(dir.c_str());
+            link->SetIconLocation(exe, 0);
+            link->SetShowCmd(viaTask ? SW_SHOWMINNOACTIVE : SW_SHOWNORMAL);
+            file->Save(lnk.c_str(), TRUE);
+        }
+        if (file) file->Release();
+        if (link) link->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
 }
 static void SetSkipUac(bool on) {
     bool ok = false;
@@ -827,7 +1035,7 @@ static void SetSkipUac(bool on) {
     GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
     if (!on) ok = Schtasks(L"/delete /tn MemoryKillerSkipUac /f");
     else if (!*pf || _wcsnicmp(exe, pf, wcslen(pf))) {
-        MessageBoxW(wnd, L2(L"Güvenlik için önce Setup ile Program Files'a kur.", L"For safety, install to Program Files with Setup first.").c_str(), L"Memory Killer", MB_ICONINFORMATION);
+        MessageBoxW(wnd, T(L"Güvenlik için önce Setup ile Program Files'a kur.").c_str(), L"Memory Killer", MB_ICONINFORMATION);
         return;
     } else {
         std::wstring x = L"\xFEFF<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
@@ -843,51 +1051,51 @@ static void SetSkipUac(bool on) {
             DeleteFileW(path.c_str());
         }
     }
-    if (ok) skipUac = on;
-    else MessageBoxW(wnd, L2(L"Görev değiştirilemedi.", L"Could not change the task.").c_str(), L"Memory Killer", MB_ICONWARNING);
+    if (ok) { cfg[SKIP_UAC] = on; SaveCfg(); Shortcuts(on); }
+    else MessageBoxW(wnd, T(L"Görev değiştirilemedi.").c_str(), L"Memory Killer", MB_ICONWARNING);
 }
 static void SelfTest() {
-    if (busy || (cfg[GAME] && DetectGame())) {
-        MessageBoxW(wnd, L2(L"Önce oyunu kapat.", L"Close the game first.").c_str(), L"Memory Killer", MB_ICONINFORMATION); return;
+    if (busy || (cfg[GAME] && CheckGame())) {
+        MessageBoxW(wnd, T(L"Önce oyunu kapat.").c_str(), L"Memory Killer", MB_ICONINFORMATION); return;
     }
-    if (MessageBoxW(wnd, L2(L"Test tüm temizlikleri bir kez çalıştırır. Devam edilsin mi?",
-            L"The test runs every cleaning step once. Continue?").c_str(), L"Memory Killer", MB_YESNO) != IDYES) return;
-    std::wstring rep = L"Memory Killer 0.14.1\r\n\r\n";
+    if (MessageBoxW(wnd, T(L"Test tüm temizlikleri bir kez çalıştırır. Devam edilsin mi?").c_str(), L"Memory Killer", MB_YESNO) != IDYES) return;
+    std::wstring rep = L"Memory Killer 0.15.0\r\n\r\n";
     int bad = 0;
-    auto line = [&](const wchar_t* tr, const wchar_t* en, bool ok, long code = 0) {
+    auto line = [&](const wchar_t* tr, bool ok, long code = 0) {
         wchar_t hex[20] = L""; if (!ok && code) swprintf(hex, 20, L" (0x%08lX)", code);
-        rep += (ok ? L"[OK]   " : L"[FAIL] ") + L2(tr, en) + hex + L"\r\n"; bad += !ok;
+        rep += (ok ? L"[OK]   " : L"[FAIL] ") + T(tr) + hex + L"\r\n"; bad += !ok;
     };
-    auto nt = [&](const wchar_t* tr, const wchar_t* en, LONG st) { line(tr, en, st >= 0, st); };
-    auto mem = [&](const wchar_t* tr, const wchar_t* en, int cmd) { nt(tr, en, NtSet(80, &cmd, sizeof(cmd))); };
-    line(L"Yetki: bellek listesi", L"Privilege: memory list", Privilege(L"SeProfileSingleProcessPrivilege"));
-    line(L"Yetki: önbellek", L"Privilege: cache", Privilege(L"SeIncreaseQuotaPrivilege"));
+    auto nt = [&](const wchar_t* tr, LONG st) { line(tr, st >= 0, st); };
+    auto mem = [&](const wchar_t* tr, int cmd) { nt(tr, NtSet(80, &cmd, sizeof(cmd))); };
+    line(L"Yetki: bellek listesi", Privilege(L"SeProfileSingleProcessPrivilege"));
+    line(L"Yetki: önbellek", Privilege(L"SeIncreaseQuotaPrivilege"));
     ULONGLONG a = 0, b = 0;
-    line(L"Standby ve boş bellek okuma", L"Read standby and free memory", Lists(a, b));
-    mem(L"Program belleği", L"Program memory", 2);
-    mem(L"Standby listesi", L"Standby list", 4);
-    mem(L"Düşük öncelikli standby", L"Low priority standby", 5);
-    mem(L"Değiştirilmiş sayfalar", L"Modified pages", 3);
+    line(L"Standby ve boş bellek okuma", Lists(a, b));
+    mem(L"Program belleği", 2);
+    mem(L"Standby listesi", 4);
+    mem(L"Düşük öncelikli standby", 5);
+    mem(L"Değiştirilmiş sayfalar", 3);
     bool cache = SetSystemFileCacheSize((SIZE_T)-1, (SIZE_T)-1, 0);
-    line(L"Sistem dosya önbelleği", L"System file cache", cache, cache ? 0 : GetLastError());
-    nt(L"Kayıt defteri önbelleği", L"Registry cache", NtSet(155, nullptr, 0));
-    CombineInfo c = {}; nt(L"Sayfa birleştirme", L"Page combining", NtSet(130, &c, sizeof(c)));
+    line(L"Sistem dosya önbelleği", cache, cache ? 0 : GetLastError());
+    nt(L"Kayıt defteri önbelleği", NtSet(155, nullptr, 0));
+    CombineInfo c = {}; nt(L"Sayfa birleştirme", NtSet(130, &c, sizeof(c)));
     ULONG lo, hi, cur = 0, tmp;
     bool timer = NtSetTimer(5000, TRUE, &tmp) >= 0 && NtQueryTimer(&lo, &hi, &cur) >= 0 && cur <= 5100;
     NtSetTimer(0, FALSE, &tmp); timerActive = false; ApplyTimer();
-    line(L"Zamanlayıcı 0.5 ms", L"Timer 0.5 ms", timer);
-    line(L"Tepsi simgesi", L"Tray icon", Shell_NotifyIconW(NIM_MODIFY, &nid));
+    line(L"Zamanlayıcı 0.5 ms", timer);
+    line(L"Tepsi simgesi", Shell_NotifyIconW(NIM_MODIFY, &nid));
     UnregisterHotKey(wnd, 1);
-    line(L"Ctrl+F1 kullanılabilir", L"Ctrl+F1 available", RegisterHotKey(wnd, 2, MOD_CONTROL, VK_F1));
+    line(L"Ctrl+F1 kullanılabilir", RegisterHotKey(wnd, 2, MOD_CONTROL, VK_F1));
     UnregisterHotKey(wnd, 2); ApplyHotkey();
     wchar_t back[8] = L"";
     WritePrivateProfileStringW(L"test", L"t", L"ok", iniPath.c_str());
     GetPrivateProfileStringW(L"test", L"t", L"", back, 8, iniPath.c_str());
-    line(L"Ayar kaydetme", L"Saving settings", !wcscmp(back, L"ok"));
+    line(L"Ayar kaydetme", !wcscmp(back, L"ok"));
     WritePrivateProfileStringW(L"test", nullptr, nullptr, iniPath.c_str());
-    line(L"Uygulama adı okuma (oyun algılama)", L"Reading app names (game detection)", !ExeName(wnd).empty());
-    rep += L2(L"\r\nElle denenecekler:\r\n1. Oyunu Oyun sekmesinden ekle, aç: ışık yeşil olmalı.\r\n2. Oyunu kapat: ışık kırmızı olmalı.\r\n3. X: onay sormalı.\r\n4. Küçült: tepsiye gitmeli.\r\n",
-              L"\r\nCheck by hand:\r\n1. Add your game on the Game tab and start it: light turns green.\r\n2. Close it: light turns red.\r\n3. X: asks to confirm.\r\n4. Minimize: goes to tray.\r\n");
+    line(L"Uygulama adı okuma (oyun algılama)", !ExeName(wnd).empty());
+    rep += L"\r\n";
+    for (const wchar_t* k : {L"Elle denenecekler:", L"1. Oyunu Oyun sekmesinden ekle, aç: ışık yeşil olmalı.",
+            L"2. Oyunu kapat: ışık kırmızı olmalı.", L"3. X: onay sormalı.", L"4. Küçült: tepsiye gitmeli."}) rep += T(k) + L"\r\n";
     std::wstring path = iniPath.substr(0, iniPath.find_last_of(L'\\')) + L"\\test-report.txt";
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f != INVALID_HANDLE_VALUE) {
@@ -895,42 +1103,41 @@ static void SelfTest() {
         WriteFile(f, out.c_str(), (DWORD)(out.size() * 2), &n, nullptr); CloseHandle(f);
         ShellExecuteW(wnd, L"open", L"notepad.exe", (L"\"" + path + L"\"").c_str(), nullptr, SW_SHOW);
     }
-    status = bad ? L2(L"Test: hata sayısı ", L"Test failures: ") + std::to_wstring(bad) : L2(L"Test: hepsi geçti", L"Test: all passed");
+    status = bad ? T(L"Test: hata sayısı ") + std::to_wstring(bad) : T(L"Test: hepsi geçti");
 }
 static void Click(int x, int y) {
     if (info >= 0) { // overlay covers the whole window
         if (x >= 80 && x < 280 && y >= 370 && y < 402 && !Advice(Page()[info], false).empty()) {
+            bool was = cfg[GAME];
             Advice(Page()[info], true);
             if (Page()[info].toggle == AUTO_PCT_ON) lastClean = 0;
+            if (was != (bool)cfg[GAME]) Redetect();
             Link(); SaveCfg(); ApplyHotkey(); ApplyTimer();
         }
         info = -1; InvalidateRect(wnd, nullptr, FALSE); return;
     }
     if (y < 44) { for (int i = 0; i < 5; i++) if (x >= tabLeft[i] - 6) tab = i; info = -1;
-        if (tab == 4) { autoStart = Schtasks(L"/query /tn MemoryKiller"); skipUac = Schtasks(L"/query /tn MemoryKillerSkipUac"); } }
-    
+        if (tab == 4) autoStart = Schtasks(L"/query /tn MemoryKiller"); }
     else if (tab == 0) { if (x >= 24 && x < 336 && y >= 328 && y < 372) Clean(); }
     else if (tab == 3) {
         for (int part = 0; part < 2; part++) {
-            int top = 104 + part * 168; Names& v = part ? blocked : games;
-            if (x >= 236 && x < 324 && y >= top + 8 && y < top + 34) AddEntry(part);
-            int i = y >= top + 40 ? (y - top - 40) / 29 : -1;
-            if (x >= 296 && x < 324 && i >= 0 && i < (int)v.size() && y < top + 65 + i * 29) {
-                v.erase(v.begin() + i); gameName.clear();
-                SaveList(L"games", games); SaveList(L"black", blocked);
-                break;
+            int top = CardTop(part), n = (int)(part ? blocked : games).size();
+            if (x >= 236 && x < 324 && y >= top + 8 && y < top + 34) { AddEntry(part); return; }
+            if (n > VISIBLE && x >= 323 && x < 336 && y >= top + 40 && y < top + 156) { // click on the scroll bar: page
+                Scroll(part, y < top + 40 + 116 * (scroll[part] * 2 + VISIBLE) / (n * 2) ? -VISIBLE : VISIBLE); return;
             }
         }
+        int part, i = RowAt(x, y, part);
+        if (i >= 0 && x >= 296) Remove(part, i);
+        else if (i >= 0 && x >= 272) StartEdit(part, i);
     } else if (tab == 4) {
         if (y >= 52 && y < 86) SetAutoStart(!autoStart);
         if (y >= 92 && y < 126) { cfg[MINIMIZED] ^= 1; SaveCfg(); }
-        if (y >= 132 && y < 166) SetSkipUac(!skipUac);
+        if (y >= 132 && y < 166) SetSkipUac(!cfg[SKIP_UAC]);
         if (y >= 172 && y < 206) {
-            HMENU menu = CreatePopupMenu();
-            for (int i = 0; i < 12; i++) AppendMenuW(menu, MF_STRING | (i == cfg[LANG] ? MF_CHECKED : 0), i + 1, langNames[i]);
-            POINT p; GetCursorPos(&p);
-            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, wnd, nullptr);
-            DestroyMenu(menu);
+            std::vector<Entry> menu;
+            for (int i = 0; i < 12; i++) menu.push_back({i + 1, langNames[i], i == cfg[LANG]});
+            int cmd = DarkMenu(wnd, menu);
             if (cmd) { cfg[LANG] = cmd - 1; status = L"Hazır"; SaveCfg(); }
         }
         if (y >= 212 && y < 246) SelfTest();
@@ -939,13 +1146,17 @@ static void Click(int x, int y) {
         while (i < Rows() && !(y >= RowY(i) && y < RowY(i) + 34)) i++;
         if (i >= Rows()) return;
         const Item& it = Page()[i];
+        bool was = cfg[GAME];
         if (x >= 304) info = i;
         else if (it.value >= 0 && x >= 198) {
             int d = x < 222 ? -it.step : x >= 276 ? it.step : 0;
             cfg[it.value] = std::max(it.lo, std::min(it.hi, cfg[it.value] + d));
         } else if (it.toggle >= 0 && x < 198) cfg[it.toggle] ^= 1;
-        if (it.toggle == AUTO_PCT_ON) lastClean = 0;
-        Link(); SaveCfg(); ApplyHotkey(); ApplyTimer();
+        if (info < 0) {
+            if (it.toggle == AUTO_PCT_ON) lastClean = 0;
+            if (was != (bool)cfg[GAME]) Redetect();
+            Link(); SaveCfg(); ApplyHotkey(); ApplyTimer();
+        }
     }
     InvalidateRect(wnd, nullptr, FALSE);
 }
@@ -953,9 +1164,14 @@ static void Show() { ShowWindow(wnd, SW_RESTORE); SetForegroundWindow(wnd); }
 static void Tick() {
     ULONGLONG now = GetTickCount64();
     MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m);
-    inGame = cfg[GAME] && DetectGame();
-    if (samples == 80) { memmove(history, history + 1, 79 * sizeof(int)); samples--; }
-    history[samples++] = m.dwMemoryLoad;
+    if (cfg[GAME]) WatchFront();
+    inGame = cfg[GAME] && CheckGame();
+    static ULONGLONG sampled = 0; // one sample per 2 s whatever the timer interval
+    if (now - sampled >= 1900) {
+        sampled = now;
+        if (samples == 80) { memmove(history, history + 1, 79 * sizeof(int)); samples--; }
+        history[samples++] = m.dwMemoryLoad;
+    }
     bool byPct = cfg[AUTO_PCT_ON] && (int)m.dwMemoryLoad >= cfg[PCT] && now - lastClean > 60000;
     bool byTime = !inGame && cfg[AUTO_TIME_ON] && now - lastClean >= cfg[MINUTES] * 60000ULL;
     if (byPct || byTime) Clean(true);
@@ -963,12 +1179,16 @@ static void Tick() {
     if ((cfg[ISLC_ON] || inGame) && now - lastIslc > 30000 && Lists(sb, fr) &&
         sb >= (ULONGLONG)cfg[ISLC_STANDBY] && fr < (ULONGLONG)cfg[ISLC_FREE]) {
         std::vector<std::wstring> unused;
-        if (MemCommand(AudioApps(unused) ? 5 : 4)) status = L2(L"Takılma önleme: önbellek temizlendi", L"Stutter guard: cache cleared");
+        if (MemCommand(AudioApps(unused) ? 5 : 4)) status = L"Takılma önleme: önbellek temizlendi";
         lastIslc = now;
     }
     UpdateTray(NIM_MODIFY);
-    if (IsWindowVisible(wnd)) InvalidateRect(wnd, nullptr, FALSE);
-    else {
+    if (IsWindowVisible(wnd)) {
+        // in the background, repaint only when the number or the game state changes
+        static int shown = -1;
+        if (GetForegroundWindow() == wnd || shown != (int)(m.dwMemoryLoad * 2 + inGame)) InvalidateRect(wnd, nullptr, FALSE);
+        shown = (int)(m.dwMemoryLoad * 2 + inGame);
+    } else {
         // Hidden in the tray: hand our own pages back to Windows every 10 seconds
         static ULONGLONG lastTrim = 0;
         if (now - lastTrim >= 10000) {
@@ -981,11 +1201,13 @@ static void ConfirmExit(HWND h) {
     static bool asking = false;
     if (asking) return;
     asking = true;
-    if (MessageBoxW(h, L"Are you sure you want to close the application?", L"Memory Killer",
+    if (MessageBoxW(h, T(L"Uygulamayı kapatmak istediğine emin misin?").c_str(), L"Memory Killer",
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) == IDYES)
         DestroyWindow(h);
     asking = false;
 }
+// Hidden in the tray the timer runs half as often; the tolerance lets Windows group wake-ups
+static void Pace(bool visible) { SetCoalescableTimer(wnd, TIMER_TICK, visible ? 1000 : 2000, nullptr, 500); }
 static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == taskbarMsg && taskbarMsg) { UpdateTray(NIM_ADD); return 0; }
     switch (msg) {
@@ -998,32 +1220,55 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
     case 0x02E0: { // WM_DPICHANGED
-        dpi = HIWORD(w); Fonts();
+        EndEdit(true); dpi = HIWORD(w); Fonts(); DropIcons(); nid.hIcon = nullptr; iconKey = -1;
         RECT* r = (RECT*)l;
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         InvalidateRect(h, nullptr, FALSE); return 0; }
-    case WM_LBUTTONDOWN: Click(MulDiv(GET_X_LPARAM(l), 96, dpi), MulDiv(GET_Y_LPARAM(l), 96, dpi)); return 0;
-    case WM_TIMER: Tick(); return 0;
+    case WM_LBUTTONDOWN: EndEdit(true); Click(MulDiv(GET_X_LPARAM(l), 96, dpi), MulDiv(GET_Y_LPARAM(l), 96, dpi)); return 0;
+    case WM_RBUTTONUP:
+        EndEdit(true);
+        if (tab == 3 && info < 0) RowMenu(MulDiv(GET_X_LPARAM(l), 96, dpi), MulDiv(GET_Y_LPARAM(l), 96, dpi));
+        return 0;
+    case WM_MOUSEWHEEL: {
+        if (tab != 3) return 0;
+        static int turned = 0; // touchpads send small steps
+        POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p);
+        turned += GET_WHEEL_DELTA_WPARAM(w);
+        int rows = turned / WHEEL_DELTA; turned -= rows * WHEEL_DELTA;
+        if (rows) Scroll(MulDiv(p.y, 96, dpi) >= CardTop(1) ? 1 : 0, -rows);
+        return 0; }
+    case WM_ENDEDIT: if ((HWND)l == edit) { EndEdit(w != 0); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_CTLCOLOREDIT: {
+        static HBRUSH back = CreateSolidBrush(BG);
+        SetTextColor((HDC)w, TXT); SetBkColor((HDC)w, BG); return (LRESULT)back; }
+    case WM_MEASUREITEM: MeasureEntry(h, (MEASUREITEMSTRUCT*)l); return TRUE;
+    case WM_DRAWITEM: DrawEntry((const DRAWITEMSTRUCT*)l); return TRUE;
+    case WM_TIMER:
+        if (w == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); FlushCfg(); }
+        else if (w == TIMER_CONFIRM) { KillTimer(h, TIMER_CONFIRM); if (cfg[GAME]) Evaluate(); }
+        else Tick();
+        return 0;
+    case WM_SHOWWINDOW: Pace(w != 0); if (!w) FlushCfg(); break;
+    case WM_ACTIVATE: InvalidateRect(h, nullptr, FALSE); break; // graph appears / disappears
+    case WM_ENDSESSION: if (w) FlushCfg(); return 0;
     case WM_APP + 2: Show(); return 0;
     case WM_CLEANED:
-        status = L2(L"Boşalan ", L"Freed ") + std::to_wstring((ULONGLONG)w) + L" MB, " + L2(L"önbellek ", L"cache ") + std::to_wstring(cachedCleared) + L" MB";
+        status = T(L"Boşalan ") + std::to_wstring((ULONGLONG)w) + L" MB, " + T(L"önbellek ") + std::to_wstring(cachedCleared) + L" MB";
         if (autoClean) {
             SYSTEMTIME t; GetLocalTime(&t); wchar_t at[16]; swprintf(at, 16, L"%02d:%02d ", t.wHour, t.wMinute);
-            status = L2(L"Oto ", L"Auto ") + at + status;
+            status = T(L"Oto ") + at + status;
         }
-        if (audioHold) status += L2(L" (ses açık)", L" (audio on)");
-        if (l) status += L", " + std::to_wstring((int)l) + L2(L" hata", L" failed");
+        if (audioHold) status += T(L" (ses açık)");
+        if (l) status += L", " + std::to_wstring((int)l) + T(L" hata");
         InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_HOTKEY: Clean(); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_APP:
         if (LOWORD(l) == WM_LBUTTONUP) Show();
         if (LOWORD(l) == WM_RBUTTONUP) {
-            HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, 1, T(L"Aç").c_str()); AppendMenuW(menu, MF_STRING, 2, T(L"Belleği temizle").c_str());
-            AppendMenuW(menu, MF_STRING, 3, T(L"Çıkış").c_str());
-            POINT p; GetCursorPos(&p); SetForegroundWindow(h);
-            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, h, nullptr);
-            DestroyMenu(menu); PostMessageW(h, WM_NULL, 0, 0);
+            std::vector<Entry> menu = {{1, T(L"Aç"), false}, {2, T(L"Belleği temizle"), false}, {3, T(L"Çıkış"), false}};
+            SetForegroundWindow(h);
+            int cmd = DarkMenu(h, menu);
+            PostMessageW(h, WM_NULL, 0, 0);
             if (cmd == 1) Show();
             if (cmd == 2) Clean();
             if (cmd == 3) ConfirmExit(h);
@@ -1032,8 +1277,10 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_SIZE: if (w == SIZE_MINIMIZED) ShowWindow(h, SW_HIDE); return 0;
     case WM_CLOSE: ConfirmExit(h); return 0;
     case WM_DESTROY:
+        FlushCfg(); // before the timer setting is cleared below
         cfg[TIMER_ON] = 0; ApplyTimer();
-        Shell_NotifyIconW(NIM_DELETE, &nid); PostQuitMessage(0); return 0;
+        Release();
+        Shell_NotifyIconW(NIM_DELETE, &nid); DropIcons(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, w, l);
 }
@@ -1071,21 +1318,37 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int) {
         cfg[WSET] = cfg[SYSCACHE] = 1;
     }
     if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) ApplyProfile(Recommended());
-    SaveCfg();
-    WritePrivateProfileStringW(L"s", L"ver", L"2", iniPath.c_str());
+    // first run of this version: pick up an existing "Skip UAC" task
+    if (GetPrivateProfileIntW(L"s", L"skipuac", -1, iniPath.c_str()) == (UINT)-1)
+        cfg[SKIP_UAC] = Schtasks(L"/query /tn MemoryKillerSkipUac");
+    dirty = true;
     for (const Item* page : {pageClean, pageIslc})
         for (int i = 0; i < (page == pageClean ? 7 : 5); i++)
             if (page[i].value >= 0) cfg[page[i].value] = std::max(page[i].lo, std::min(page[i].hi, cfg[page[i].value]));
-    for (int i = 0; i < COUNT; i++) if (i < PCT || i == GAME || i == MINIMIZED) cfg[i] = cfg[i] != 0;
+    for (int i = 0; i < COUNT; i++) if (i < PCT || i == GAME || i == MINIMIZED || i == SKIP_UAC) cfg[i] = cfg[i] != 0;
     cfg[LANG] = std::max(0, std::min(11, cfg[LANG]));
     Link();
+    FlushCfg();
+    // the installer rewrites its shortcuts on every update
+    if (cfg[SKIP_UAC]) Shortcuts(true);
+    // dark frame around the popup menus (Windows 10 1903 and later)
+    typedef LONG (NTAPI *Version_t)(OSVERSIONINFOW*);
+    OSVERSIONINFOW os = {sizeof(os)};
+    Version_t version = (Version_t)(void*)GetProcAddress(nt, "RtlGetVersion");
+    HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (ux && version && version(&os) >= 0 && os.dwBuildNumber >= 18362) {
+        typedef int (WINAPI *Mode_t)(int); typedef void (WINAPI *Flush_t)();
+        Mode_t mode = (Mode_t)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+        Flush_t flush = (Flush_t)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+        if (mode && flush) { mode(2); flush(); }
+    }
     Gdiplus::GdiplusStartupInput gdi; ULONG_PTR token; Gdiplus::GdiplusStartup(&token, &gdi, nullptr);
     HDC screen = GetDC(nullptr); dpi = GetDeviceCaps(screen, LOGPIXELSY); ReleaseDC(nullptr, screen);
     Fonts();
 
     WNDCLASSW wc = {}; wc.lpfnWndProc = Proc; wc.hInstance = inst; wc.lpszClassName = L"MemoryKiller";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(100)); RegisterClassW(&wc);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT r = {0, 0, S(360), S(450)}; AdjustWindowRect(&r, style, FALSE);
     wnd = CreateWindowW(L"MemoryKiller", L"Memory Killer", style, CW_USEDEFAULT, CW_USEDEFAULT,
                         r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
@@ -1109,7 +1372,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int) {
     ChangeWindowMessageFilterEx(wnd, WM_APP + 2, MSGFLT_ALLOW, nullptr);
     lastClean = GetTickCount64();
     UpdateTray(NIM_ADD); ApplyHotkey(); ApplyTimer();
-    SetTimer(wnd, 1, 1000, nullptr);
+    Pace(false);
+    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnForeground, 0, 0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS); // removed by Windows when the process ends
+    Redetect(); // games that were already running
     if (!strstr(args, "/tray") && !cfg[MINIMIZED]) ShowWindow(wnd, SW_SHOW);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
