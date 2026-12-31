@@ -407,7 +407,13 @@ static bool ApplyCacheLimit() {
 
 // The last few percentages keep their icon, so a value swinging 45/46 draws nothing
 static struct { int pct; HICON icon; } icons[8];
-// Anti-aliased disc with the number on it, drawn with alpha
+// Anti-aliased rounded square with the number on it, drawn with alpha
+static void RoundRect(Gdiplus::GraphicsPath& p, float x, float y, float side, float radius) {
+    float d = radius * 2, far_ = side - d;
+    p.AddArc(x, y, d, d, 180, 90); p.AddArc(x + far_, y, d, d, 270, 90);
+    p.AddArc(x + far_, y + far_, d, d, 0, 90); p.AddArc(x, y + far_, d, d, 90, 90);
+    p.CloseFigure();
+}
 static HICON DrawIcon32(int pct) {
     using namespace Gdiplus;
     int sz = GetSystemMetrics(SM_CXSMICON);
@@ -415,21 +421,48 @@ static HICON DrawIcon32(int pct) {
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(PixelOffsetModeHalf);
-    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.Clear(Color(0, 0, 0, 0));
     COLORREF c = Level(pct);
-    SolidBrush disc(Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
-    g.FillEllipse(&disc, 0.0f, 0.0f, (REAL)sz, (REAL)sz);
+    SolidBrush fill(Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
+    GraphicsPath body;
+    RoundRect(body, 0, 0, (REAL)sz, sz * .28f);
+    g.FillPath(&fill, &body);
+    float line = std::max(1.f, sz / 20.f); // thin inner rim
+    GraphicsPath inner;
+    RoundRect(inner, line / 2, line / 2, sz - line, sz * .28f - line / 2);
+    Pen rim(Color(110, 255, 255, 255), line);
+    g.DrawPath(&rim, &inner);
+
+    // Draw the digits on their own layer, then centre their real pixels, not the font's line box
     FontFamily segoe(L"Segoe UI");
     const FontFamily* family = segoe.IsAvailable() ? &segoe : FontFamily::GenericSansSerif();
-    Font font(family, sz * 0.66f, FontStyleBold, UnitPixel);
     StringFormat format(StringFormat::GenericTypographic());
-    format.SetAlignment(StringAlignmentCenter);
-    format.SetLineAlignment(StringAlignmentCenter);
     format.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
     SolidBrush ink(Color(255, GetRValue(BG), GetGValue(BG), GetBValue(BG)));
     std::wstring n = std::to_wstring(std::min(pct, 99));
-    g.DrawString(n.c_str(), -1, &font, RectF(0, 0, (REAL)sz, (REAL)sz), &format, &ink);
+    int room = sz - 2 * std::max(2, sz / 8), side = sz * 2; // margin keeps digits off the corners
+    Bitmap layer(side, side, PixelFormat32bppARGB);
+    Graphics t(&layer);
+    t.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    int left = 0, top = 0, right = -1, bottom = -1;
+    for (float em = sz * .72f; em > 5; em -= .5f) {
+        Font font(family, em, FontStyleBold, UnitPixel);
+        t.Clear(Color(0, 0, 0, 0));
+        t.DrawString(n.c_str(), -1, &font, PointF(sz * .5f, sz * .25f), &format, &ink);
+        left = top = side; right = bottom = -1;
+        for (int y = 0; y < side; y++)
+            for (int x = 0; x < side; x++) {
+                Color px; layer.GetPixel(x, y, &px);
+                if (px.GetAlpha() < 48) continue; // faint fringe would skew the centre
+                left = std::min(left, x); right = std::max(right, x);
+                top = std::min(top, y); bottom = std::max(bottom, y);
+            }
+        if (right - left < room && bottom - top < room) break;
+    }
+    if (right >= 0) {
+        int w = right - left + 1, h = bottom - top + 1;
+        g.DrawImage(&layer, Rect((sz - w) / 2, (sz - h) / 2, w, h), left, top, w, h, UnitPixel);
+    }
     HICON icon = nullptr;
     bmp.GetHICON(&icon);
     return icon;
@@ -1246,7 +1279,7 @@ static void SelfTest() {
         MessageBoxW(wnd, T(L"Önce oyunu kapat.").c_str(), L"Memory Killer", MB_ICONINFORMATION); return;
     }
     if (MessageBoxW(wnd, T(L"Test tüm temizlikleri bir kez çalıştırır. Devam edilsin mi?").c_str(), L"Memory Killer", MB_YESNO) != IDYES) return;
-    std::wstring rep = L"Memory Killer 0.17.0\r\n\r\n";
+    std::wstring rep = L"Memory Killer 1.0\r\n\r\n";
     int bad = 0;
     auto line = [&](const wchar_t* tr, bool ok, long code = 0) {
         wchar_t hex[20] = L""; if (!ok && code) swprintf(hex, 20, L" (0x%08lX)", code);

@@ -3,7 +3,7 @@ SetCompressor zlib
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define APP "Memory Killer"
-!define VER "0.17.0"
+!define VER "1.0"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MemoryKiller"
 Name "${APP}"
 OutFile "MemoryKiller-Setup.exe"
