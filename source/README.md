@@ -1,17 +1,17 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
-<p align="center"><b>Version 0.16.0</b></p>
+<p align="center"><b>Version 0.17.0</b></p>
 
 ## Features
 
 - **Status tab (Durum):** color-changing RAM ring, live graph (drawn only while the window is in front), standby and free memory readings
-- **Audio safe:** apps playing sound, `audiodg.exe` and blacklisted apps are never trimmed; while audio plays only program memory and the low-priority standby list are cleaned
+- **Full-strength cleaning:** also while audio plays; only the detected game and running blacklisted apps keep their program memory
 - **Game detection:** full screen detection, your own game list and a blacklist (no size limit, scrollable; right-click an entry to edit it)
 - **Cleaning tab:** program memory, standby cache, system cache and advanced cleaning
 - **Automatic cleaning:** by usage percentage (30–95%) or time interval, with an optional Windows notification while in the tray (off by default)
 - **Close and minimize:** the X button saves and exits at once; minimize sends the app to the tray
-- **Game mode:** while a full screen game is running, only low-priority standby memory is cleared
+- **Game mode:** the detected game keeps its memory and stutter protection runs
 - **ISLC-style cleaning:** based on standby cache and free RAM limits
 - **Timer resolution:** optional
 - **File cache limit:** optional upper limit for the Windows system file cache, removed when the app closes
@@ -29,7 +29,7 @@
 
 ## Installation
 
-1. Run `MemoryKiller-Setup.exe`, or unzip the portable package into a folder you can write to.
+1. Run `MemoryKiller-Setup.exe`, or place the portable `MemoryKiller.exe` in a folder you can write to.
 2. Run `MemoryKiller.exe`.
 3. Approve the administrator prompt.
 

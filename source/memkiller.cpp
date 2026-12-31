@@ -3,8 +3,6 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <initguid.h>
-#include <mmdeviceapi.h>
-#include <audiopolicy.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -265,83 +263,31 @@ static void FlushVolumes() {
 static ULONGLONG AvailPhys() {
     MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m); return m.ullAvailPhys;
 }
-// Adds every program that is playing on any active output; returns true if anything is
-static bool AudioApps(std::vector<std::wstring>& keep) {
-    bool playing = false;
-    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IMMDeviceEnumerator* devices = nullptr; IMMDeviceCollection* list = nullptr;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&devices))
-        && SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list))) {
-        UINT count = 0; list->GetCount(&count);
-        for (UINT d = 0; d < count; d++) {
-            IMMDevice* device = nullptr; IAudioSessionManager2* manager = nullptr; IAudioSessionEnumerator* sessions = nullptr;
-            if (SUCCEEDED(list->Item(d, &device))
-                && SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)&manager))
-                && SUCCEEDED(manager->GetSessionEnumerator(&sessions))) {
-                int n = 0; sessions->GetCount(&n);
-                for (int i = 0; i < n; i++) {
-                    IAudioSessionControl* control = nullptr; IAudioSessionControl2* info = nullptr; DWORD pid = 0;
-                    if (FAILED(sessions->GetSession(i, &control))) continue;
-                    if (SUCCEEDED(control->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&info))) {
-                        info->GetProcessId(&pid); info->Release();
-                    }
-                    AudioSessionState state = AudioSessionStateInactive;
-                    control->GetState(&state);
-                    control->Release();
-                    if (state != AudioSessionStateActive) continue;
-                    playing = true; // system sounds report pid 0 and still count
-                    if (!pid) continue;
-                    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
-                        wchar_t path[MAX_PATH] = L""; DWORD len = MAX_PATH;
-                        if (QueryFullProcessImageNameW(p, 0, path, &len)) {
-                            std::wstring name = path; keep.push_back(name.substr(name.find_last_of(L'\\') + 1));
-                        }
-                        CloseHandle(p);
-                    }
-                }
-            }
-            if (sessions) sessions->Release();
-            if (manager) manager->Release();
-            if (device) device->Release();
-        }
-    }
-    if (list) list->Release();
-    if (devices) devices->Release();
-    if (SUCCEEDED(init)) CoUninitialize();
-    return playing;
-}
-// The audio services live in shared svchost processes, so they are protected by PID
-static std::vector<DWORD> AudioServices() {
-    std::vector<DWORD> pids;
-    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!manager) return pids;
-    for (const wchar_t* name : {L"Audiosrv", L"AudioEndpointBuilder"}) {
-        if (SC_HANDLE service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS)) {
-            SERVICE_STATUS_PROCESS info = {}; DWORD bytes = 0;
-            if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&info, sizeof(info), &bytes) && info.dwProcessId)
-                pids.push_back(info.dwProcessId);
-            CloseServiceHandle(service);
-        }
-    }
-    CloseServiceHandle(manager);
-    return pids;
-}
-// Gentle cleaning: one program at a time, never the protected ones
+// Selective trim, used while a game or a blacklisted program has to keep its memory
 static void TrimBackground(std::vector<std::wstring> keep) {
-    std::vector<DWORD> services = AudioServices();
-    for (const wchar_t* n : {L"dwm.exe", L"audiodg.exe", L"csrss.exe", L"winlogon.exe", L"smss.exe", L"wininit.exe", L"services.exe", L"lsass.exe", L"Spotify.exe", L"Discord.exe", L"MemoryKiller.exe"})
+    for (const wchar_t* n : {L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"smss.exe", L"wininit.exe", L"services.exe", L"lsass.exe", L"MemoryKiller.exe"})
         keep.push_back(n);
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     PROCESSENTRY32W e = {sizeof(e)};
     for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
-        if (Has(keep, e.szExeFile) || std::find(services.begin(), services.end(), e.th32ProcessID) != services.end()) continue;
+        if (Has(keep, e.szExeFile)) continue;
         if (HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) {
             SetProcessWorkingSetSize(p, (SIZE_T)-1, (SIZE_T)-1); CloseHandle(p);
             Sleep(20); // spread the work so nothing spikes
         }
     }
     CloseHandle(snap);
+}
+static bool AnyRunning(const std::vector<std::wstring>& names) {
+    if (names.empty()) return false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true; // unknown: protect
+    PROCESSENTRY32W e = {sizeof(e)}; bool found = false;
+    for (BOOL more = Process32FirstW(snap, &e); more && !found; more = Process32NextW(snap, &e))
+        found = Has(names, e.szExeFile);
+    CloseHandle(snap);
+    return found;
 }
 static std::vector<std::wstring> keepNames;
 static bool Lists(ULONGLONG& standbyMB, ULONGLONG& freeMB);
@@ -350,17 +296,12 @@ static DWORD WINAPI CleanThread(LPVOID param) {
     int mask = (int)(INT_PTR)param;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     ULONGLONG before = AvailPhys();
-    std::vector<std::wstring> keep = keepNames;
-    // While sound plays only program memory and the low priority standby list are touched:
-    // everything else stalls the disk or evicts pages the audio path is using
-    if (AudioApps(keep)) {
-        if ((mask >> STANDBY) & 1) mask |= 1 << STANDBY_LOW;
-        mask &= 1 << TRIM | 1 << STANDBY_LOW;
-    }
-    auto has = [&mask](int bit) { return (mask >> bit) & 1; };
+    auto has = [mask](int bit) { return (mask >> bit) & 1; };
     if (has(COMBINE)) { CombineInfo c = {}; NtSet(130, &c, sizeof(c)); }
-    // always one program at a time, so audio programs and audiodg.exe keep their memory
-    if (has(TRIM)) TrimBackground(keep);
+    // one kernel call empties everything; it has no exceptions, so protected programs need the loop
+    if (has(TRIM)) {
+        if (AnyRunning(keepNames) || !MemCommand(2)) TrimBackground(keepNames);
+    }
     if (has(SYSCACHE)) SetSystemFileCacheSize((SIZE_T)-1, (SIZE_T)-1, 0);
     if (has(FILECACHE)) FlushVolumes();
     if (has(MODLIST)) MemCommand(3);
@@ -381,18 +322,12 @@ static bool Clean(CleanKind kind = MANUAL) {
     inGame = cfg[GAME] && CheckGame();
     int mask = 0;
     for (int i = WSET; i <= COMBINE; i++) mask |= cfg[i] << i;
-    // Automatic and in-game cleaning is gentle; the button outside games cleans everything allowed
-    bool gentle = kind != MANUAL || inGame;
+    // every cleaning runs at full strength; only the game and the blacklist keep their memory
     keepNames = blocked;
     if (inGame) keepNames.push_back(gameName);
-    if (gentle) {
-        std::wstring front = ExeName(GetForegroundWindow());
-        if (!front.empty()) keepNames.push_back(front);
-        mask = 1 << STANDBY_LOW;
-    }
-    // after a game: drop the cache it left behind, programs are not trimmed
-    if (kind == AT_GAME_END && !inGame) mask = 1 << STANDBY | 1 << STANDBY_LOW;
-    else if (cfg[WSET]) mask |= 1 << TRIM;
+    mask |= 1 << MODLIST;
+    if (cfg[STANDBY]) mask |= 1 << STANDBY_LOW;
+    if (cfg[WSET]) mask |= 1 << TRIM;
     mask &= ~(1 << WSET);
     autoClean = kind == AUTO;
     lastClean = GetTickCount64();
@@ -578,18 +513,18 @@ static void Row(HDC dc, int y, const wchar_t* label, const std::wstring& value) 
 struct Item { const wchar_t* label; int toggle, value, step, lo, hi; const wchar_t *unit, *what; int verdict; const wchar_t *game, *perf; };
 static const Item pageClean[] = {
     {L"Program belleği", WSET, -1, 0, 0, 0, L"", L"Açık programların RAM'de tuttuğu veriyi boşaltır. Yüzde hemen düşer.", 0,
-     L"Oyun sırasında kullanılmamalı. Oyun modu bunu oyunda atlar.", L"Programlar veriyi geri yüklerken takılma ve kare düşüşü olabilir."},
+     L"Oyunun belleğine dokunulmaz, diğer programlar temizlenir.", L"Programlar veriyi geri yüklerken takılma ve kare düşüşü olabilir."},
     {L"Standby önbelleği", STANDBY, -1, 0, 0, 0, L"", L"Windows'un son kullanılan dosyaları hazır tuttuğu önbelleği siler.", 1,
      L"Yalnızca önbellek dolunca takılan oyunlarda işe yarar.", L"Silinen dosyalar diskten tekrar okunur, ilk yükleme yavaşlayabilir."},
     {L"Sistem önbelleği", SYSCACHE, -1, 0, 0, 0, L"", L"Dosya ve kayıt defteri önbelleklerini boşaltır, bekleyen yazmaları diske aktarır.", 0,
-     L"Oyunda gerek yok. Oyun modu bunu oyunda atlar.", L"Kısa süreli disk kullanımı yaratır."},
+     L"Oyun sırasında da temizlenir.", L"Kısa süreli disk kullanımı yaratır."},
     {L"Dolunca temizle", AUTO_PCT_ON, PCT, 5, 30, 95, L"%", L"RAM kullanımı bu yüzdeye ulaşınca temizler, en sık dakikada bir.", 2,
-     L"Uygun, Oyun modu açık kaldığı sürece.", L"Ses çalan uygulamalara ve öndeki pencereye dokunmaz."},
+     L"Uygun, Oyun modu açık kaldığı sürece.", L"Ses veya müzik çalsa da tam temizlik yapılır."},
     {L"Süreyle temizle", AUTO_TIME_ON, MINUTES, 5, 5, 240, L"dk", L"Belirlediğin dakikada bir temizler.", 1,
      L"Gerekli değil, kapalı kalabilir.", L"RAM boşken de temizlik yapar, faydası azdır."},
     {L"Temizlik bildirimi", NOTIFY, -1, 0, 0, 0, L"", L"Tepsideyken otomatik temizlik yapılınca sağ altta Windows bildirimi gösterir.", 2,
      L"Oyun sırasında bildirim gösterilmez.", L"Temizlik anı dışında yük yaratmaz."},
-    {L"Oyun modu", GAME, -1, 0, 0, 0, L"", L"Oyunu algılar, ağır temizliği durdurur ve takılma önlemeyi çalıştırır.", 2,
+    {L"Oyun modu", GAME, -1, 0, 0, 0, L"", L"Oyunu algılar, belleğine dokunmaz ve takılma önlemeyi çalıştırır.", 2,
      L"Oyun oynarken açık tut.", L"Takılma riskini azaltır, tamamen yok etmez."}};
 static const Item pageIslc[] = {
     {L"Otomatik temizlik", ISLC_ON, -1, 0, 0, 0, L"", L"Oyun yokken de iki sınır aşılınca standby önbelleğini siler.", 1,
@@ -1293,7 +1228,7 @@ static void SelfTest() {
         MessageBoxW(wnd, T(L"Önce oyunu kapat.").c_str(), L"Memory Killer", MB_ICONINFORMATION); return;
     }
     if (MessageBoxW(wnd, T(L"Test tüm temizlikleri bir kez çalıştırır. Devam edilsin mi?").c_str(), L"Memory Killer", MB_YESNO) != IDYES) return;
-    std::wstring rep = L"Memory Killer 0.16.0\r\n\r\n";
+    std::wstring rep = L"Memory Killer 0.17.0\r\n\r\n";
     int bad = 0;
     auto line = [&](const wchar_t* tr, bool ok, long code = 0) {
         wchar_t hex[20] = L""; if (!ok && code) swprintf(hex, 20, L" (0x%08lX)", code);
@@ -1441,8 +1376,7 @@ static void Tick() {
     ULONGLONG sb, fr;
     if ((cfg[ISLC_ON] || inGame) && now - lastIslc > 30000 && Lists(sb, fr) &&
         sb >= (ULONGLONG)cfg[ISLC_STANDBY] && fr < (ULONGLONG)cfg[ISLC_FREE]) {
-        std::vector<std::wstring> unused;
-        if (MemCommand(AudioApps(unused) ? 5 : 4)) { status = L"Takılma önleme: önbellek temizlendi"; Refresh(); }
+        if (MemCommand(4)) { status = L"Takılma önleme: önbellek temizlendi"; Refresh(); }
         lastIslc = now;
     }
     UpdateTray(NIM_MODIFY);
