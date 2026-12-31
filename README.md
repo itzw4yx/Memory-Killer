@@ -1,6 +1,7 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
+<p align="center"><b>Version 0.13.0-beta.1</b></p>
 
 > **Beta:** This version has not been thoroughly tested yet. Please report bugs under Issues.
 
@@ -10,7 +11,6 @@
 - **Game detection:** full screen detection, your own game list and a blacklist
 - **Cleaning tab:** program memory, standby cache, system cache and advanced cleaning
 - **Automatic cleaning:** by usage percentage or time interval
-- **RAM profiles (Profil tab):** one-click safe settings for 4, 8, 12, 16, 24 and 32 GB, with the matching one marked
 - **Close confirmation:** the X button asks before exiting; minimize sends the app to the tray
 - **Game mode:** while a full screen game is running, only low-priority standby memory is cleared
 - **ISLC-style cleaning:** based on standby cache and free RAM limits
@@ -27,11 +27,11 @@
 
 ## Installation
 
-Download `MemoryKiller-Setup.exe` from Releases, run it and approve the administrator prompt.
+1. Download `MemoryKiller.exe` from Releases.
+2. Place it in a folder you can write to and run it.
+3. Approve the administrator prompt.
 
-Requirements: 64-bit Windows 10 or 11. No service or driver is installed. Settings are saved in `%APPDATA%\MemoryKiller`.
-
-While sound is playing, cleaning is gentler to avoid audio crackling.
+Requirements: 64-bit Windows 10 or 11 and an administrator account. No service or driver is installed. Settings are saved to `settings.ini` next to the exe.
 
 ## Good to know
 
@@ -39,9 +39,9 @@ While sound is playing, cleaning is gentler to avoid audio crackling.
 - Clearing program memory can cause stutter while programs reload their data.
 - On Windows 11, for the timer resolution to affect other programs, you may need to set `GlobalTimerResolutionRequests` (DWORD) = `1` under `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel` and restart.
 - The exe is unsigned, so SmartScreen or your antivirus may show a warning.
-- There is no start-with-Windows option yet.
-- The interface is available in Turkish and English.
+- Start with Windows is on the Settings tab. For safety, keep the exe in a protected folder such as Program Files before enabling it.
+- The interface is available in 12 languages; detailed explanations are in Turkish and English.
 
 ## Building from source
 
-Install MinGW-w64 (`g++` and `windres` in PATH), then run `build.bat`. To build the setup, run `makensis installer.nsi`.
+Install MinGW-w64 (`g++` and `windres` in PATH), then run `build.bat`.
