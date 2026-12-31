@@ -16,6 +16,7 @@ using std::min; using std::max;
 #include <commdlg.h>
 #include <shlobj.h>
 #include <taskschd.h>
+#include "spring.h"
 
 typedef LONG (NTAPI *NtSet_t)(INT, PVOID, ULONG);
 typedef LONG (NTAPI *NtQuery_t)(INT, PVOID, ULONG, PULONG);
@@ -53,7 +54,7 @@ static int history[80], samples = 0, iconKey = -1;
 static HWND edit = nullptr; // inline name editor of the two lists
 #define WM_CLEANED (WM_APP + 1)
 #define WM_ENDEDIT (WM_APP + 3)
-enum { TIMER_TICK = 1, TIMER_CONFIRM = 2, TIMER_SAVE = 3 };
+enum { TIMER_TICK = 1, TIMER_CONFIRM = 2, TIMER_SAVE = 3, TIMER_ANIM = 4 };
 
 static const COLORREF BG = RGB(22,24,29), CARD = RGB(33,36,43), TXT = RGB(236,238,242),
     DIM = RGB(140,146,158), ACC = RGB(86,156,255);
@@ -704,6 +705,22 @@ static void Graph(HDC dc, COLORREF c) {
     SelectObject(dc, pen); Polyline(dc, p, samples);
     SelectObject(dc, oldPen); SelectObject(dc, oldBrush); DeleteObject(pen);
 }
+// Ring and percentage glide to the real load; the 15 ms timer exists only while they move.
+static Spring ring_(-1);
+static bool animating = false;
+static int Shown(int load) {
+    if (ring_.x < 0) ring_ = Spring((float)load); // first paint: no sweep from zero
+    ring_.to = (float)load;
+    if ((ring_.x != ring_.to || ring_.v != 0) && !animating) animating = SetTimer(wnd, TIMER_ANIM, 15, nullptr) != 0;
+    return std::max(0, std::min(100, (int)(ring_.x + .5f)));
+}
+static void Animate() {
+    bool seen = IsWindowVisible(wnd) && !IsIconic(wnd) && tab == 0 && info < 0;
+    if (!seen) { ring_.x = ring_.to; ring_.v = 0; }
+    ring_.step(1.f / 64, 380, 39); // critically damped: fast, no overshoot
+    if (ring_.x == ring_.to && ring_.v == 0) { KillTimer(wnd, TIMER_ANIM); animating = false; }
+    if (seen) InvalidateRect(wnd, nullptr, FALSE);
+}
 static void Paint(HDC dc) {
     Box(dc, -10, -10, 380, 640, BG);
     const wchar_t* tabs[] = {L"Durum", L"Temizlik", L"Akıcılık", L"Oyun", L"Ayarlar"};
@@ -739,6 +756,7 @@ static void Paint(HDC dc) {
     if (tab == 0) {
         MEMORYSTATUSEX m = {sizeof(m)}; GlobalMemoryStatusEx(&m);
         COLORREF c = Level(m.dwMemoryLoad);
+        int shown = Shown((int)m.dwMemoryLoad);
         {
             using namespace Gdiplus;
             Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -747,9 +765,9 @@ static void Paint(HDC dc) {
             arc.SetStartCap(LineCapRound); arc.SetEndCap(LineCapRound);
             Rect ring(S(120), S(54), S(120), S(120));
             g.DrawArc(&track, ring, 135, 270);
-            g.DrawArc(&arc, ring, 135.0f, 2.7f * m.dwMemoryLoad);
+            g.DrawArc(&arc, ring, 135.0f, 2.7f * (animating ? ring_.x : (float)shown));
         }
-        Text(dc, L"%" + std::to_wstring(m.dwMemoryLoad), 120, 78, 120, 64, fBig, c, DT_CENTER);
+        Text(dc, L"%" + std::to_wstring(shown), 120, 78, 120, 64, fBig, c, DT_CENTER);
         Text(dc, inGame ? L"Oyun modu" : L"RAM", 120, 142, 120, 20, fSmall, inGame ? c : DIM, DT_CENTER);
         {
             std::wstring g = inGame ? gameName : T(L"Oyun yok"); SIZE sz; SelectObject(dc, fSmall);
@@ -1440,6 +1458,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); FlushCfg(); }
         else if (w == TIMER_CONFIRM) { KillTimer(h, TIMER_CONFIRM); if (cfg[GAME]) { Evaluate(); inGame = CheckGame(); GameSync(); } }
+        else if (w == TIMER_ANIM) Animate();
         else Tick();
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
