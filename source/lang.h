@@ -1,4 +1,4 @@
-// UI strings. Column order: tr en de es fr pt it ru pl nl id zh (same as langNames)
+﻿
 static const wchar_t* const dict[][12] = {
     {L"Durum", L"Status", L"Status", L"Estado", L"État", L"Estado", L"Stato", L"Статус", L"Stan", L"Status", L"Status", L"状态"},
     {L"Temizlik", L"Cleaning", L"Reinigung", L"Limpieza", L"Nettoyage", L"Limpeza", L"Pulizia", L"Очистка", L"Czyszczenie", L"Opschonen", L"Bersihkan", L"清理"},
@@ -29,6 +29,7 @@ static const wchar_t* const dict[][12] = {
     {L"Windows ile başlat", L"Start with Windows", L"Mit Windows starten", L"Iniciar con Windows", L"Lancer avec Windows", L"Iniciar com o Windows", L"Avvia con Windows", L"Запуск с Windows", L"Start z Windows", L"Starten met Windows", L"Mulai dengan Windows", L"开机启动"},
     {L"Küçültülmüş başlat", L"Start minimized", L"Minimiert starten", L"Iniciar minimizado", L"Démarrer réduit", L"Iniciar minimizado", L"Avvia ridotto", L"Запускать свёрнутым", L"Start w zasobniku", L"Geminimaliseerd", L"Mulai diperkecil", L"启动时最小化"},
     {L"UAC uyarısını geç", L"Skip UAC prompt", L"UAC überspringen", L"Omitir aviso UAC", L"Ignorer l’alerte UAC", L"Ignorar aviso UAC", L"Salta avviso UAC", L"Без запроса UAC", L"Pomiń monit UAC", L"UAC overslaan", L"Lewati UAC", L"跳过 UAC 提示"},
+    {L"Glass efekti", L"Glass effect", L"Glaseffekt", L"Efecto cristal", L"Effet verre", L"Efeito vidro", L"Effetto vetro", L"Эффект стекла", L"Efekt szkła", L"Glaseffect", L"Efek kaca", L"毛玻璃效果"},
     {L"Dil", L"Language", L"Sprache", L"Idioma", L"Langue", L"Idioma", L"Lingua", L"Язык", L"Język", L"Taal", L"Bahasa", L"语言"},
     {L"Sistem testi çalıştır", L"Run self-test", L"Selbsttest", L"Autoprueba", L"Auto-test", L"Autoteste", L"Autotest", L"Самопроверка", L"Autotest", L"Zelftest", L"Tes mandiri", L"自检"},
     {L"Aç", L"Open", L"Öffnen", L"Abrir", L"Ouvrir", L"Abrir", L"Apri", L"Открыть", L"Otwórz", L"Openen", L"Buka", L"打开"},

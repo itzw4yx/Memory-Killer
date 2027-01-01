@@ -1,7 +1,7 @@
 <p align="center"><img src="logo.png" alt="Memory Killer logo" width="128"></p>
 <h1 align="center">Memory Killer</h1>
 <p align="center">A small, clean RAM cleaning tool for Windows, inspired by Mem Reduct and ISLC, written in C++.</p>
-<p align="center"><b>Version 0.17.0</b></p>
+<p align="center"><b>Version 2.0.0</b></p>
 
 ## Features
 

@@ -4,23 +4,21 @@ SetCompressor zlib
 !include "x64.nsh"
 !include "FileFunc.nsh"
 !define APP "Memory Killer"
-!define VER "1.0"
+!define VER "2.0"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MemoryKiller"
 Name "${APP}"
 OutFile "MemoryKiller-Setup.exe"
 InstallDir "$PROGRAMFILES64\${APP}"
 RequestExecutionLevel admin
-; Ask a running copy to close (it saves and undoes its cache limit), then force it
 !macro CLOSEAPP
   FindWindow $0 "MemoryKiller"
-  SendMessage $0 16 0 0 /TIMEOUT=3000 ; WM_CLOSE
+  SendMessage $0 16 0 0 /TIMEOUT=3000
   Sleep 500
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM MemoryKiller.exe'
   Pop $0
   Sleep 800
 !macroend
 
-; Removes everything the app or setup leaves behind. $INSTDIR is the installed folder.
 !macro PURGE
   !insertmacro CLOSEAPP
   nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "MemoryKiller" /F'
@@ -40,11 +38,11 @@ RequestExecutionLevel admin
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
   SetOutPath "$TEMP"
-  ; recursive delete only for our own folder, never for a folder the uninstaller was moved into
   ${GetFileName} "$INSTDIR" $0
   ${If} $0 == "${APP}"
     RMDir /r "$INSTDIR"
   ${Else}
+  Delete "$INSTDIR\MemoryKiller-2.ico"
     Delete "$INSTDIR\MemoryKiller.exe"
     Delete "$INSTDIR\settings.ini"
     Delete "$INSTDIR\settings.ini.tmp"
@@ -75,7 +73,6 @@ Function .onInit
   ${EndIf}
   SetRegView 64
 
-  ; find an existing installation: registry first, then the default folder
   ReadRegStr $R0 HKLM "${UNKEY}" "UninstallString"
   StrCpy $1 $R0 1
   ${If} $1 == '"'
@@ -96,7 +93,6 @@ remove:
   ExecWait '"$R0" _?=$INSTDIR' $1
   ${IfNot} ${Errors}
   ${AndIf} $1 = 0
-    ; also covers what an older uninstaller did not remove, including itself
     !insertmacro PURGE
   ${EndIf}
   Quit
@@ -108,11 +104,13 @@ Section
   SetShellVarContext all
   SetOutPath "$INSTDIR"
   File "MemoryKiller.exe"
+  File /oname=MemoryKiller-2.ico "app.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\MemoryKiller.exe"
-  CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\MemoryKiller.exe"
+  CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\MemoryKiller.exe" "" "$INSTDIR\MemoryKiller-2.ico" 0
+  CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\MemoryKiller.exe" "" "$INSTDIR\MemoryKiller-2.ico" 0
   WriteRegStr HKLM "${UNKEY}" "DisplayName" "${APP}"
   WriteRegStr HKLM "${UNKEY}" "DisplayVersion" "${VER}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   WriteRegStr HKLM "${UNKEY}" "DisplayIcon" "$INSTDIR\MemoryKiller.exe"
   WriteRegStr HKLM "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
