@@ -50,5 +50,5 @@ function draw(){v+=(to-v)*.09;$('arc').setAttribute('stroke-dasharray',`${424*v/
 let back;$('clean').onclick=()=>{clearTimeout(back);to=43;draw();back=setTimeout(()=>{to=78;draw()},3500)};draw();
 const els=[...document.querySelectorAll('[data-tr]')];els.forEach(e=>e.dataset.en=e.innerHTML);
 function set(l){els.forEach(e=>e.innerHTML=e.dataset[l]);document.documentElement.lang=l;$('lang').textContent=l=='tr'?'EN':'TR'}
-$('lang').onclick=()=>set(document.documentElement.lang=='tr'?'en':'tr');if(navigator.language.startsWith('tr'))set('tr');
+$('lang').onclick=()=>set(document.documentElement.lang=='tr'?'en':'tr');
 </script></html>
